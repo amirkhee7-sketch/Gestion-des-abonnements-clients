@@ -1,21 +1,21 @@
 /**
  * تطبيق نظام إدارة اشتراكات الزبائن
- * Customer Subscriptions Manager
+ * Customer Subscriptions Manager - Instagram Edition
  */
 
 // المفتاح المستخدم للتخزين المحلي
-const STORAGE_KEY = 'customer_subscriptions_v1';
+const STORAGE_KEY = 'customer_subscriptions_ig_v2';
 
 // حالة التطبيق (State)
 let subscriptions = [];
 let currentFilter = {
   status: 'all',      // 'all' | 'active' | 'expiring_soon' | 'expired'
-  plan: 'all',
+  plan: 'all',        // 'all' | 'Netflix 4K' | ...
   search: '',
   sortBy: 'expire_asc'
 };
 
-// الاشتراكات الافتراضية التجريبية للبدء الفوري
+// الاشتراكات الافتراضية التجريبية
 const DEFAULT_SAMPLE_DATA = () => {
   const now = new Date();
   
@@ -35,6 +35,7 @@ const DEFAULT_SAMPLE_DATA = () => {
     {
       id: 'sub_' + (Date.now() - 3000),
       customerName: 'محمد بن سالم',
+      instagramHandle: 'mohamed_bs',
       customerPhone: '0551234567',
       subType: 'Netflix 4K',
       purchaseDate: formatToDateTimeLocal(activeStart),
@@ -49,6 +50,7 @@ const DEFAULT_SAMPLE_DATA = () => {
     {
       id: 'sub_' + (Date.now() - 2000),
       customerName: 'كريم عبد القادر',
+      instagramHandle: 'karim_tv_dz',
       customerPhone: '0669876543',
       subType: 'IPTV Smarters',
       purchaseDate: formatToDateTimeLocal(soonStart),
@@ -57,12 +59,13 @@ const DEFAULT_SAMPLE_DATA = () => {
       expireDate: formatToDateTimeLocal(soonEnd),
       price: 2500,
       paymentStatus: 'paid',
-      notes: 'كود التفعيل ينتهي قريباً - أرسل له تذكير',
+      notes: 'كود التفعيل ينتهي قريباً - أرسل له تذكير على إنستغرام',
       createdAt: soonStart.toISOString()
     },
     {
       id: 'sub_' + (Date.now() - 1000),
       customerName: 'ياسين بلقاسم',
+      instagramHandle: 'yassine.design',
       customerPhone: '0770112233',
       subType: 'Canva Pro',
       purchaseDate: formatToDateTimeLocal(expStart),
@@ -100,7 +103,21 @@ function loadSubscriptions() {
     if (data) {
       subscriptions = JSON.parse(data);
     } else {
-      subscriptions = DEFAULT_SAMPLE_DATA();
+      // تفقد إذا كانت هناك بيانات من النسخة السابقة وترقيتها
+      const oldData = localStorage.getItem('customer_subscriptions_v1');
+      if (oldData) {
+        try {
+          const oldList = JSON.parse(oldData);
+          subscriptions = oldList.map(item => ({
+            ...item,
+            instagramHandle: item.instagramHandle || (item.customerPhone ? 'user_' + item.customerPhone.slice(-4) : 'customer')
+          }));
+        } catch {
+          subscriptions = DEFAULT_SAMPLE_DATA();
+        }
+      } else {
+        subscriptions = DEFAULT_SAMPLE_DATA();
+      }
       saveSubscriptions();
     }
   } catch (e) {
@@ -109,6 +126,7 @@ function loadSubscriptions() {
   }
   
   populatePlanFilterDropdown();
+  renderQuickPlanPills();
   renderApp();
 }
 
@@ -119,6 +137,17 @@ function saveSubscriptions() {
   } catch (e) {
     showToast('خطأ في حفظ البيانات في المتصفح', 'error');
   }
+}
+
+// تنظيف اسم مستخدم إنستغرام
+function cleanInstagramHandle(handle) {
+  if (!handle) return '';
+  return handle
+    .trim()
+    .replace(/^@+/, '')
+    .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '')
+    .replace(/\/.*$/, '')
+    .trim();
 }
 
 // تهيئة جميع مستمعي الأحداث
@@ -145,6 +174,7 @@ function initEventListeners() {
   // تصفية نوع الاشتراك
   document.getElementById('planFilter').addEventListener('change', (e) => {
     currentFilter.plan = e.target.value;
+    renderQuickPlanPills();
     renderSubscriptionsTable();
   });
 
@@ -172,7 +202,7 @@ function initEventListeners() {
   window.addEventListener('click', (e) => {
     if (e.target.id === 'subscriptionModal') closeSubscriptionModal();
     if (e.target.id === 'renewModal') closeRenewModal();
-    if (e.target.id === 'whatsappModal') closeWhatsAppModal();
+    if (e.target.id === 'instagramModal') closeInstagramModal();
   });
 
   // إغلاق بالـ Escape
@@ -180,7 +210,7 @@ function initEventListeners() {
     if (e.key === 'Escape') {
       closeSubscriptionModal();
       closeRenewModal();
-      closeWhatsAppModal();
+      closeInstagramModal();
     }
   });
 }
@@ -336,10 +366,10 @@ function updateStatsCards() {
     const card = document.getElementById(`card-filter-${key}`);
     if (card) {
       if (currentFilter.status === key) {
-        card.classList.add('border-indigo-600', 'bg-indigo-50/20', 'active-filter');
+        card.classList.add('border-purple-600', 'bg-purple-50/20', 'active-filter');
         card.classList.remove('border-slate-200');
       } else {
-        card.classList.remove('border-indigo-600', 'bg-indigo-50/20', 'active-filter');
+        card.classList.remove('border-purple-600', 'bg-purple-50/20', 'active-filter');
         card.classList.add('border-slate-200');
       }
     }
@@ -376,6 +406,47 @@ function populatePlanFilterDropdown() {
   }
 }
 
+// رسم خانات أنواع الاشتراكات السريعة (Quick Plan Pills)
+function renderQuickPlanPills() {
+  const container = document.getElementById('quickPlanPills');
+  if (!container) return;
+
+  const uniquePlans = [...new Set(subscriptions.map(s => s.subType.trim()).filter(Boolean))];
+  
+  let html = `
+    <button onclick="filterByPlan('all')" class="px-3 py-1 text-xs font-bold rounded-xl transition ${
+      currentFilter.plan === 'all'
+        ? 'bg-purple-600 text-white shadow-sm shadow-purple-200'
+        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+    }">
+      كل الباقات (${subscriptions.length})
+    </button>
+  `;
+
+  uniquePlans.forEach(plan => {
+    const count = subscriptions.filter(s => s.subType === plan).length;
+    const isSelected = currentFilter.plan === plan;
+    html += `
+      <button onclick="filterByPlan('${escapeHtml(plan)}')" class="px-3 py-1 text-xs font-bold rounded-xl transition whitespace-nowrap ${
+        isSelected
+          ? 'bg-purple-600 text-white shadow-sm shadow-purple-200'
+          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+      }">
+        ${escapeHtml(plan)} (${count})
+      </button>
+    `;
+  });
+
+  container.innerHTML = html;
+}
+
+function filterByPlan(planName) {
+  currentFilter.plan = planName;
+  document.getElementById('planFilter').value = planName;
+  renderQuickPlanPills();
+  renderSubscriptionsTable();
+}
+
 // ========================================================
 // رسم جدول الاشتراكات والزبائن (Render Table)
 // ========================================================
@@ -398,14 +469,15 @@ function renderSubscriptionsTable() {
       return false;
     }
 
-    // البحث النصي (الاسم، الهاتف، نوع الاشتراك، الملاحظات)
+    // البحث النصي (الاسم، حساب إنستغرام، الهاتف، نوع الاشتراك، الملاحظات)
     if (currentFilter.search) {
       const q = currentFilter.search;
       const matchName = sub.customerName?.toLowerCase().includes(q);
+      const matchIg = sub.instagramHandle?.toLowerCase().includes(q);
       const matchPhone = sub.customerPhone?.toLowerCase().includes(q);
       const matchType = sub.subType?.toLowerCase().includes(q);
       const matchNotes = sub.notes?.toLowerCase().includes(q);
-      if (!matchName && !matchPhone && !matchType && !matchNotes) {
+      if (!matchName && !matchIg && !matchPhone && !matchType && !matchNotes) {
         return false;
       }
     }
@@ -460,9 +532,7 @@ function renderSubscriptionsTable() {
 
     // وصف المدة
     const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
-
-    // كود الهاتف للواتساب
-    const cleanPhone = sub.customerPhone ? sub.customerPhone.replace(/[^0-9]/g, '') : '';
+    const cleanIg = cleanInstagramHandle(sub.instagramHandle);
 
     return `
       <tr class="hover:bg-slate-50/80 transition duration-150 group">
@@ -471,19 +541,27 @@ function renderSubscriptionsTable() {
           ${index + 1}
         </td>
 
-        <!-- اسم الزبون والهاتف -->
+        <!-- اسم الزبون وحساب إنستغرام -->
         <td class="py-3.5 px-4">
           <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center font-bold text-slate-700 text-xs">
-              ${sub.customerName.charAt(0)}
+            <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-purple-100 to-pink-100 border border-pink-200 flex items-center justify-center font-bold text-pink-700 text-xs shadow-sm">
+              ${escapeHtml(sub.customerName.charAt(0))}
             </div>
             <div>
               <div class="font-bold text-slate-900 flex items-center gap-1.5">
                 ${escapeHtml(sub.customerName)}
                 ${sub.notes ? `<i class="fa-solid fa-note-sticky text-amber-500 text-[11px]" title="${escapeHtml(sub.notes)}"></i>` : ''}
               </div>
-              <div class="text-xs text-slate-400 flex items-center gap-2 mt-0.5" dir="ltr">
-                ${sub.customerPhone ? `<span><i class="fa-solid fa-phone text-[10px] text-slate-300"></i> ${escapeHtml(sub.customerPhone)}</span>` : '<span class="text-slate-300 italic text-[11px]">بدون رقم</span>'}
+              <div class="flex items-center gap-2 mt-1">
+                ${cleanIg ? `
+                  <a href="https://instagram.com/${cleanIg}" target="_blank" class="inline-flex items-center gap-1 text-xs font-mono font-semibold text-pink-600 hover:text-pink-700 hover:underline bg-pink-50 px-2 py-0.5 rounded-md border border-pink-100" dir="ltr" title="فتح الملف الشخصي على إنستغرام">
+                    <i class="fa-brands fa-instagram text-xs"></i>
+                    <span>@${escapeHtml(cleanIg)}</span>
+                  </a>
+                ` : `
+                  <span class="text-xs text-slate-400 italic">بدون حساب IG</span>
+                `}
+                ${sub.customerPhone ? `<span class="text-[11px] text-slate-400" dir="ltr"><i class="fa-solid fa-phone text-[9px] text-slate-300"></i> ${escapeHtml(sub.customerPhone)}</span>` : ''}
               </div>
             </div>
           </div>
@@ -491,8 +569,8 @@ function renderSubscriptionsTable() {
 
         <!-- نوع الاشتراك -->
         <td class="py-3.5 px-4">
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-100">
-            <i class="fa-solid fa-circle-dot text-[7px] text-indigo-500"></i>
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-bold bg-purple-50 text-purple-700 border border-purple-100">
+            <i class="fa-solid fa-circle-dot text-[7px] text-purple-500"></i>
             ${escapeHtml(sub.subType)}
           </span>
           ${sub.price ? `<span class="block text-[11px] text-slate-500 mt-1 font-semibold">${sub.price} دج</span>` : ''}
@@ -536,9 +614,9 @@ function renderSubscriptionsTable() {
               <i class="fa-solid fa-arrows-rotate text-xs"></i>
             </button>
 
-            <!-- تذكير واتساب -->
-            <button onclick="openWhatsAppModal('${sub.id}')" title="إرسال تذكير واتساب" class="action-btn w-8 h-8 rounded-lg bg-green-50 text-green-600 hover:bg-green-600 hover:text-white transition flex items-center justify-center">
-              <i class="fa-brands fa-whatsapp text-sm"></i>
+            <!-- مراسلة إنستغرام -->
+            <button onclick="openInstagramModal('${sub.id}')" title="مراسلة الزبون على إنستغرام" class="action-btn w-8 h-8 rounded-lg bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-white hover:opacity-90 transition flex items-center justify-center shadow-sm">
+              <i class="fa-brands fa-instagram text-sm"></i>
             </button>
 
             <!-- تعديل -->
@@ -578,6 +656,7 @@ function getDurationArabicLabel(val, unit) {
 // رندرة كامل التطبيق
 function renderApp() {
   updateStatsCards();
+  renderQuickPlanPills();
   renderSubscriptionsTable();
 }
 
@@ -599,6 +678,7 @@ function openSubscriptionModal(editId = null) {
     icon.className = 'fa-solid fa-user-pen';
     document.getElementById('editSubscriptionId').value = sub.id;
     document.getElementById('custName').value = sub.customerName;
+    document.getElementById('custInstagram').value = sub.instagramHandle || '';
     document.getElementById('custPhone').value = sub.customerPhone || '';
     document.getElementById('subTypeInput').value = sub.subType;
     document.getElementById('subPurchaseDate').value = sub.purchaseDate;
@@ -637,6 +717,8 @@ function handleFormSubmit(e) {
 
   const editId = document.getElementById('editSubscriptionId').value;
   const customerName = document.getElementById('custName').value.trim();
+  const rawInstagram = document.getElementById('custInstagram').value.trim();
+  const instagramHandle = cleanInstagramHandle(rawInstagram);
   const customerPhone = document.getElementById('custPhone').value.trim();
   const subType = document.getElementById('subTypeInput').value.trim();
   const purchaseDate = document.getElementById('subPurchaseDate').value;
@@ -659,6 +741,7 @@ function handleFormSubmit(e) {
       subscriptions[index] = {
         ...subscriptions[index],
         customerName,
+        instagramHandle,
         customerPhone,
         subType,
         purchaseDate,
@@ -677,6 +760,7 @@ function handleFormSubmit(e) {
     const newSubscription = {
       id: 'sub_' + Date.now(),
       customerName,
+      instagramHandle,
       customerPhone,
       subType,
       purchaseDate,
@@ -727,6 +811,9 @@ function openRenewModal(id) {
   document.getElementById('renewSubscriptionId').value = sub.id;
   document.getElementById('renewCustomerName').textContent = sub.customerName;
   document.getElementById('renewPlanName').textContent = sub.subType;
+  
+  const cleanIg = cleanInstagramHandle(sub.instagramHandle);
+  document.getElementById('renewCustomerIg').textContent = cleanIg ? `@${cleanIg}` : 'بدون حساب';
   
   const currExp = new Date(sub.expireDate);
   document.getElementById('renewCurrentExpire').textContent = currExp.toLocaleDateString('ar-EG') + ' ' + currExp.toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'});
@@ -786,72 +873,126 @@ function closeRenewModal() {
 }
 
 // ========================================================
-// نافذة إرسال تذكير واتساب (WhatsApp Reminder Modal)
+// نافذة مراسلة إنستغرام (Instagram Direct Message Modal)
 // ========================================================
-let currentWaSub = null;
+let currentIgSub = null;
+let currentTemplateType = 'expiring_soon';
 
-function openWhatsAppModal(id) {
+function openInstagramModal(id) {
   const sub = subscriptions.find(s => s.id === id);
   if (!sub) return;
 
-  currentWaSub = sub;
-  const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
-  const expDate = new Date(sub.expireDate);
-  const formattedExpire = expDate.toLocaleDateString('ar-EG') + ' ' + expDate.toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'});
+  currentIgSub = sub;
+  const cleanIg = cleanInstagramHandle(sub.instagramHandle);
 
-  document.getElementById('waCustomerName').textContent = sub.customerName;
-  document.getElementById('waPhoneInput').value = sub.customerPhone || '';
-
-  // توليد رسالة لطيفة وتلقائية
-  let message = '';
-  if (statusInfo.status === 'expired') {
-    message = `السلام عليكم ورحمة الله أخي الكريم ${sub.customerName}،\n\nنود إعلامك بأن اشتراكك في باقة (${sub.subType}) قد انتهى في تاريخ ${formattedExpire}.\n\nإذا كنت ترغب في تجديد اشتراكك ومواصلة الخدمة دون انقطاع، يسعدنا تواصلك معنا لإعادة التفعيل فوراً.\nدمت بخير!`;
-  } else if (statusInfo.status === 'expiring_soon') {
-    message = `السلام عليكم ورحمة الله أخي ${sub.customerName}،\n\nتذكير لطيف بأن اشتراكك في (${sub.subType}) أوشك على الانتهاء في تاريخ ${formattedExpire} (${statusInfo.timeText}).\n\nلتفادي توقف الخدمة وتجديد الاشتراك مقدماً، يرجى الرد على هذه الرسالة.\nشكراً لثقتكم بنا!`;
+  document.getElementById('igCustomerInfo').textContent = `${sub.customerName} • ${sub.subType}`;
+  document.getElementById('igHandleDisplay').textContent = cleanIg ? `@${cleanIg}` : 'لم يُحدد معرف';
+  
+  const profileLink = document.getElementById('igProfileLink');
+  if (cleanIg) {
+    profileLink.href = `https://instagram.com/${cleanIg}`;
+    profileLink.classList.remove('pointer-events-none', 'opacity-50');
   } else {
-    message = `السلام عليكم أخي ${sub.customerName}،\n\nنحيطك علماً بأن اشتراكك في (${sub.subType}) سارٍ وصالح حتى تاريخ ${formattedExpire}.\n\nفي حال كان لديك أي استفسار أو طلب، نحن دائماً في خدمتك.\nيومك سعيد!`;
+    profileLink.href = '#';
+    profileLink.classList.add('pointer-events-none', 'opacity-50');
   }
 
-  document.getElementById('waMessageText').value = message;
+  // اختيار القالب المناسب تلقائياً حسب حالة الاشتراك
+  const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
+  if (statusInfo.status === 'expired') {
+    setInstagramTemplate('expired');
+  } else if (statusInfo.status === 'expiring_soon') {
+    setInstagramTemplate('expiring_soon');
+  } else {
+    setInstagramTemplate('welcome');
+  }
 
-  const modal = document.getElementById('whatsappModal');
+  const modal = document.getElementById('instagramModal');
   modal.classList.remove('hidden');
   setTimeout(() => modal.classList.add('modal-show'), 10);
 }
 
-function closeWhatsAppModal() {
-  const modal = document.getElementById('whatsappModal');
+function closeInstagramModal() {
+  const modal = document.getElementById('instagramModal');
   modal.classList.remove('modal-show');
   setTimeout(() => modal.classList.add('hidden'), 200);
 }
 
-function sendWhatsAppMessage() {
-  const rawPhone = document.getElementById('waPhoneInput').value.trim();
-  const text = document.getElementById('waMessageText').value.trim();
+function setInstagramTemplate(type) {
+  if (!currentIgSub) return;
+  currentTemplateType = type;
+
+  // تمييز الزر المختار
+  document.querySelectorAll('.ig-tmpl-btn').forEach(btn => {
+    btn.classList.remove('ring-2', 'ring-purple-600', 'shadow-sm');
+  });
+  const activeBtn = document.getElementById(`tmplBtn-${type}`);
+  if (activeBtn) activeBtn.classList.add('ring-2', 'ring-purple-600', 'shadow-sm');
+
+  const sub = currentIgSub;
+  const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
+  const expDate = new Date(sub.expireDate);
+  const formattedExpire = expDate.toLocaleDateString('ar-EG') + ' ' + expDate.toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'});
+  const pDate = new Date(sub.purchaseDate);
+  const formattedPurchase = pDate.toLocaleDateString('ar-EG');
+  const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
+
+  let message = '';
+  switch (type) {
+    case 'expiring_soon':
+      message = `مرحباً أخي الكريم ${sub.customerName} 👋\n\nنود تذكيرك بأن اشتراكك في باقة (${sub.subType}) أوشك على الانتهاء في تاريخ ${formattedExpire} (${statusInfo.timeText}). ⏳\n\nلتجنب توقف الخدمة والتجديد مقدماً بكل سهولة، يرجى مراسلتنا هنا لتأكيد التجديد.\nشكراً لثقتك الدائمة بنا! ✨`;
+      break;
+    case 'expired':
+      message = `مرحباً أخي ${sub.customerName} 👋\n\nنحيطك علماً بأن اشتراكك في باقة (${sub.subType}) قد انتهى بتاريخ ${formattedExpire}. ⚠️\n\nإذا كنت ترغب في تجديد الاشتراك والاستمرار بالخدمة، نحن جاهزون لتفعيله لك فوراً. 🚀\nيسعدنا تواصلك معنا دائماً!`;
+      break;
+    case 'welcome':
+      message = `أهلاً وسهلاً بك أخي ${sub.customerName} معنا! 🌟\n\nتم تفعيل اشتراكك بنجاح في باقة (${sub.subType}).\n📅 تاريخ البدء: ${formattedPurchase}\n⏳ المدة: ${durationLabel}\n🔒 تاريخ الانتهاء: ${formattedExpire}\n\nنتمنى لك تجربة ممتازة، ونحن دائماً في خدمتك لأي استفسار هنا عبر إنستغرام. 🙏`;
+      break;
+    case 'custom':
+      message = `مرحباً أخي ${sub.customerName}،\nبخصوص اشتراكك في باقة (${sub.subType}):\n\n`;
+      break;
+  }
+
+  document.getElementById('igMessageText').value = message;
+}
+
+function sendInstagramMessage() {
+  if (!currentIgSub) return;
+  const cleanIg = cleanInstagramHandle(currentIgSub.instagramHandle);
+  const text = document.getElementById('igMessageText').value.trim();
 
   if (!text) {
-    showToast('الرسالة فارغة!', 'error');
+    showToast('نص الرسالة فارغ!', 'error');
     return;
   }
 
-  // تنظيف رقم الهاتف وإضافة رمز الدولة إذا لزم
-  let cleanPhone = rawPhone.replace(/[^0-9]/g, '');
-  if (cleanPhone.startsWith('0')) {
-    // على سبيل المثال أرقام الجزائر 05/06/07 تصبح 2135...
-    cleanPhone = '213' + cleanPhone.substring(1);
+  // نسخ النص تلقائياً إلى الحافظة
+  navigator.clipboard.writeText(text).then(() => {
+    showToast('تم نسخ نص الرسالة بنجاح! جاري فتح إنستغرام...', 'success');
+  }).catch(() => {
+    // خطوة احتياطية
+    const textarea = document.getElementById('igMessageText');
+    textarea.select();
+    document.execCommand('copy');
+    showToast('تم نسخ نص الرسالة! جاري فتح إنستغرام...', 'success');
+  });
+
+  // فتح محادثة إنستغرام المباشرة
+  if (cleanIg) {
+    // رابط ig.me المباشر للمحادثة (يعمل على الهاتف والحاسوب)
+    const directUrl = `https://ig.me/m/${cleanIg}`;
+    window.open(directUrl, '_blank');
+  } else {
+    // في حال لم يحدد حساب
+    window.open('https://instagram.com/direct/inbox/', '_blank');
   }
 
-  const encodedMsg = encodeURIComponent(text);
-  const waUrl = cleanPhone 
-    ? `https://wa.me/${cleanPhone}?text=${encodedMsg}`
-    : `https://wa.me/?text=${encodedMsg}`;
-
-  window.open(waUrl, '_blank');
-  closeWhatsAppModal();
+  closeInstagramModal();
 }
 
-function copyWaText() {
-  const text = document.getElementById('waMessageText').value;
+function copyIgMessageText() {
+  const text = document.getElementById('igMessageText').value;
+  if (!text) return;
   navigator.clipboard.writeText(text).then(() => {
     showToast('تم نسخ نص الرسالة إلى الحافظة', 'success');
   });
@@ -865,7 +1006,7 @@ function exportBackupJSON() {
   const downloadAnchor = document.createElement('a');
   const dateStr = new Date().toISOString().slice(0, 10);
   downloadAnchor.setAttribute("href", dataStr);
-  downloadAnchor.setAttribute("download", `subscriptions_backup_${dateStr}.json`);
+  downloadAnchor.setAttribute("download", `subscriptions_instagram_${dateStr}.json`);
   document.body.appendChild(downloadAnchor);
   downloadAnchor.click();
   downloadAnchor.remove();
@@ -882,7 +1023,10 @@ function handleImportBackup(e) {
       const imported = JSON.parse(evt.target.result);
       if (Array.isArray(imported)) {
         if (confirm(`تم العثور على ${imported.length} اشتراك. هل تريد استبدال البيانات الحالية بالنسخة المستوردة؟`)) {
-          subscriptions = imported;
+          subscriptions = imported.map(item => ({
+            ...item,
+            instagramHandle: item.instagramHandle || ''
+          }));
           saveSubscriptions();
           populatePlanFilterDropdown();
           renderApp();
@@ -905,14 +1049,18 @@ function exportToCSV() {
     return;
   }
 
-  const headers = ['اسم الزبون', 'رقم الهاتف', 'نوع الاشتراك', 'تاريخ الشراء', 'المدة', 'تاريخ الانتهاء', 'الحالة', 'السعر', 'ملاحظات'];
+  const headers = ['اسم الزبون', 'حساب إنستغرام', 'رابط إنستغرام', 'نوع الاشتراك', 'تاريخ الشراء', 'المدة', 'تاريخ الانتهاء', 'الحالة', 'السعر', 'ملاحظات'];
   
   const rows = subscriptions.map(sub => {
     const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
     const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
+    const cleanIg = cleanInstagramHandle(sub.instagramHandle);
+    const igUrl = cleanIg ? `https://instagram.com/${cleanIg}` : '';
+
     return [
       `"${sub.customerName || ''}"`,
-      `"${sub.customerPhone || ''}"`,
+      `"${cleanIg ? '@' + cleanIg : ''}"`,
+      `"${igUrl}"`,
       `"${sub.subType || ''}"`,
       `"${sub.purchaseDate || ''}"`,
       `"${durationLabel}"`,
@@ -954,7 +1102,7 @@ function showToast(message, type = 'info') {
   const colors = {
     success: 'bg-emerald-600 text-white shadow-emerald-200',
     error: 'bg-rose-600 text-white shadow-rose-200',
-    info: 'bg-indigo-600 text-white shadow-indigo-200'
+    info: 'bg-purple-600 text-white shadow-purple-200'
   };
 
   const icons = {

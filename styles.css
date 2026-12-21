@@ -1,4 +1,4 @@
-/* Custom styles for Customer Subscriptions App */
+/* Custom styles for Customer Subscriptions App - Instagram Edition */
 
 /* Smooth font rendering */
 body {
@@ -24,7 +24,7 @@ body {
 
 /* Stat Card Active State */
 .stat-card.active-filter {
-  box-shadow: 0 10px 25px -5px rgba(99, 102, 241, 0.15), 0 8px 10px -6px rgba(99, 102, 241, 0.1);
+  box-shadow: 0 10px 25px -5px rgba(168, 85, 247, 0.2), 0 8px 10px -6px rgba(168, 85, 247, 0.1);
   transform: translateY(-2px);
 }
 
@@ -73,6 +73,11 @@ body {
 }
 .action-btn:hover {
   transform: translateY(-1px);
+}
+
+/* Instagram gradient button styling */
+.ig-gradient {
+  background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);
 }
 
 /* Print Styles */
