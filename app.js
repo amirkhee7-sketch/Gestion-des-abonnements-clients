@@ -6,10 +6,19 @@
 // المفاتيح المستخدمة للتخزين المحلي (نحتفظ بنفس المفتاح لضمان عدم ضياع بيانات المستخدمين الحالية)
 const STORAGE_KEY = 'customer_subscriptions_ig_v2';
 const USER_MODIFIED_KEY = 'customer_subscriptions_user_modified';
+const DELETED_KEY = 'customer_subscriptions_deleted_v1';
+const CLOUD_CONFIG_KEY = 'submanager_cloud_config_v1';
+const CLOUD_PENDING_KEY = 'submanager_cloud_pending_v1';
+const GIST_FILENAME = 'submanager-subscriptions.json';
+const GIST_DESCRIPTION = 'SubManager Cloud Sync (Private)';
 
 // حالة التطبيق (State)
 let subscriptions = [];
+let deletedIds = {};
 let pendingUrlSubscriptions = null;
+let activeCloudProviderTab = 'github';
+let isCloudSyncing = false;
+let cloudSyncTimer = null;
 let currentFilter = {
   status: 'all',      // 'all' | 'active' | 'expiring_soon' | 'expired'
   plan: 'all',        // 'all' | 'Netflix 4K' | ...
@@ -85,8 +94,17 @@ const DEFAULT_SAMPLE_DATA = () => {
 document.addEventListener('DOMContentLoaded', async () => {
   initEventListeners();
   await loadSubscriptions();
+  updateCloudSyncUI();
   updateLiveClock();
   setInterval(updateLiveClock, 1000);
+
+  // مزامنة تلقائية عند فتح الصفحة أو العودة إليها أو كل 30 ثانية
+  if (getCloudConfig()) {
+    syncWithCloud(false);
+  }
+  setInterval(() => {
+    if (getCloudConfig()) syncWithCloud(false);
+  }, 30000);
   
   // تحديث عدادات الوقت كل دقيقة
   setInterval(() => {
@@ -163,8 +181,9 @@ async function decodeSubscriptionsFromUrl(hashStr) {
   return parsed.filter(item => item && typeof item === 'object' && item.customerName && item.subType);
 }
 
-// تحديث رابط المتصفح ليتضمن أحدث الاشتراكات دائماً
+// تحديث رابط المتصفح ليتضمن أحدث الاشتراكات عند عدم استخدام المزامنة السحابية
 async function syncUrlHash() {
+  if (getCloudConfig()) return;
   try {
     const encoded = await encodeSubscriptionsForUrl(subscriptions);
     const newHash = '#data=' + encoded;
@@ -173,6 +192,30 @@ async function syncUrlHash() {
     }
   } catch (e) {
     console.warn('Could not sync URL hash:', e);
+  }
+}
+
+function isLocalUserModified() {
+  return localStorage.getItem(USER_MODIFIED_KEY) !== 'false';
+}
+
+function loadDeletedIds() {
+  try {
+    const raw = localStorage.getItem(DELETED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    // تنظيف سجلات الحذف الأقدم من 90 يوماً
+    const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+    const cleaned = {};
+    Object.keys(parsed).forEach(k => {
+      if (typeof parsed[k] === 'number' && parsed[k] > cutoff) {
+        cleaned[k] = parsed[k];
+      }
+    });
+    return cleaned;
+  } catch {
+    return {};
   }
 }
 
@@ -222,6 +265,7 @@ async function checkAndApplyUrlData(hasExistingUserData) {
 // تحميل البيانات من LocalStorage ومن الرابط
 async function loadSubscriptions() {
   let hasExistingUserData = false;
+  deletedIds = loadDeletedIds();
 
   try {
     const data = localStorage.getItem(STORAGE_KEY);
@@ -237,20 +281,20 @@ async function loadSubscriptions() {
         try {
           subscriptions = JSON.parse(oldData);
           hasExistingUserData = true;
-          saveSubscriptions(true);
+          saveSubscriptions(true, { skipCloudPush: true });
         } catch {
           subscriptions = DEFAULT_SAMPLE_DATA();
-          saveSubscriptions(false);
+          saveSubscriptions(false, { skipCloudPush: true });
         }
       } else {
         subscriptions = DEFAULT_SAMPLE_DATA();
-        saveSubscriptions(false);
+        saveSubscriptions(false, { skipCloudPush: true });
       }
     }
   } catch (e) {
     console.error('Error loading subscriptions:', e);
     subscriptions = DEFAULT_SAMPLE_DATA();
-    saveSubscriptions(false);
+    saveSubscriptions(false, { skipCloudPush: true });
   }
 
   await checkAndApplyUrlData(hasExistingUserData);
@@ -259,12 +303,21 @@ async function loadSubscriptions() {
   renderApp();
 }
 
-// حفظ البيانات في LocalStorage وتحديث الرابط
-function saveSubscriptions(isUserModified = true) {
+// حفظ البيانات في LocalStorage وتحديث الرابط أو المزامنة السحابية
+function saveSubscriptions(isUserModified = true, options = {}) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(subscriptions));
     localStorage.setItem(USER_MODIFIED_KEY, isUserModified ? 'true' : 'false');
+    localStorage.setItem(DELETED_KEY, JSON.stringify(deletedIds));
     syncUrlHash();
+
+    if (isUserModified && !options.skipCloudPush && getCloudConfig()) {
+      localStorage.setItem(CLOUD_PENDING_KEY, 'true');
+      clearTimeout(cloudSyncTimer);
+      cloudSyncTimer = setTimeout(() => {
+        syncWithCloud(false);
+      }, 250);
+    }
   } catch (e) {
     showToast('خطأ في حفظ البيانات في المتصفح', 'error');
   }
@@ -284,15 +337,30 @@ function closeSyncConflictModal() {
   setTimeout(() => modal.classList.add('hidden'), 200);
 }
 
+function applyReplacedSubscriptions(newList) {
+  const nowTs = Date.now();
+  const nextIds = new Set(newList.map(item => item.id));
+  subscriptions.forEach(oldItem => {
+    if (!nextIds.has(oldItem.id)) {
+      deletedIds[oldItem.id] = nowTs;
+    }
+  });
+  newList.forEach(item => {
+    if (item && item.id) delete deletedIds[item.id];
+  });
+  subscriptions = newList;
+}
+
 function resolveSyncConflict(action) {
   if (action === 'replace' && Array.isArray(pendingUrlSubscriptions)) {
-    subscriptions = pendingUrlSubscriptions;
+    applyReplacedSubscriptions(pendingUrlSubscriptions);
     saveSubscriptions(true);
     showToast(`تم استبدال القائمة بـ ${subscriptions.length} اشتراك من الرابط`, 'success');
   } else if (action === 'merge' && Array.isArray(pendingUrlSubscriptions)) {
     const mapById = new Map(subscriptions.map(item => [item.id, item]));
     let added = 0;
     pendingUrlSubscriptions.forEach(item => {
+      if (item && item.id) delete deletedIds[item.id];
       if (!mapById.has(item.id)) {
         mapById.set(item.id, item);
         added++;
@@ -320,8 +388,11 @@ function resolveSyncConflict(action) {
 }
 
 async function copySyncLink() {
-  await syncUrlHash();
-  const url = window.location.href;
+  const encoded = await encodeSubscriptionsForUrl(subscriptions);
+  const url = `${window.location.origin}${window.location.pathname}#data=${encoded}`;
+  if (!getCloudConfig() && window.location.hash !== `#data=${encoded}`) {
+    history.replaceState(null, '', `#data=${encoded}`);
+  }
   try {
     await navigator.clipboard.writeText(url);
     showToast('تم نسخ رابط المزامنة! افتحه على الحاسوب أو الهاتف لفتح نفس الاشتراكات.', 'success');
@@ -342,8 +413,453 @@ async function copySyncLink() {
   }
 }
 
+// ========================================================
+// المزامنة التلقائية السحابية (GitHub Gist / Firebase RTDB)
+// ========================================================
+function getCloudConfig() {
+  try {
+    const raw = localStorage.getItem(CLOUD_CONFIG_KEY);
+    if (!raw) return null;
+    const cfg = JSON.parse(raw);
+    if (!cfg || !cfg.provider) return null;
+    if (cfg.provider === 'github' && cfg.token) return cfg;
+    if (cfg.provider === 'firebase' && cfg.firebaseUrl) return cfg;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCloudConfig(cfg) {
+  localStorage.setItem(CLOUD_CONFIG_KEY, JSON.stringify(cfg));
+  updateCloudSyncUI();
+}
+
+function updateCloudSyncUI(syncState = 'idle') {
+  const cfg = getCloudConfig();
+  const dot = document.getElementById('cloudSyncDot');
+  const btnText = document.getElementById('cloudSyncBtnText');
+  const btn = document.getElementById('btnCloudSync');
+  const banner = document.getElementById('cloudStatusBanner');
+  const connectedLabel = document.getElementById('cloudConnectedLabel');
+  const lastSyncLabel = document.getElementById('cloudLastSyncLabel');
+
+  if (!dot || !btnText || !btn) return;
+
+  if (!cfg) {
+    dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+    btnText.textContent = 'المزامنة التلقائية';
+    btn.className = 'px-3 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition shadow-sm flex items-center gap-1.5';
+    if (banner) banner.classList.add('hidden');
+    return;
+  }
+
+  if (syncState === 'syncing') {
+    dot.className = 'w-2 h-2 rounded-full bg-amber-500 animate-ping';
+    btnText.textContent = 'جاري المزامنة...';
+  } else if (syncState === 'error') {
+    dot.className = 'w-2 h-2 rounded-full bg-rose-500';
+    btnText.textContent = 'تعذر المزامنة';
+  } else {
+    dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
+    btnText.textContent = 'متصل ✓';
+  }
+
+  btn.className = 'px-3 py-2 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition shadow-sm flex items-center gap-1.5';
+
+  if (banner) {
+    banner.classList.remove('hidden');
+    if (connectedLabel) {
+      connectedLabel.textContent = cfg.provider === 'github'
+        ? `متصل بحساب GitHub (${cfg.username || 'Private Gist'})`
+        : 'متصل بقاعدة بيانات Firebase';
+    }
+    if (lastSyncLabel) {
+      if (cfg.lastSyncedAt) {
+        const d = new Date(cfg.lastSyncedAt);
+        lastSyncLabel.textContent = 'آخر مزامنة: ' + d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      } else {
+        lastSyncLabel.textContent = 'جاهز';
+      }
+    }
+  }
+}
+
+function openCloudSyncModal() {
+  const cfg = getCloudConfig();
+  if (cfg) {
+    switchCloudProviderTab(cfg.provider);
+    if (cfg.provider === 'github') {
+      document.getElementById('cloudGithubToken').value = cfg.token || '';
+    } else {
+      document.getElementById('cloudFirebaseUrl').value = cfg.firebaseUrl || '';
+      document.getElementById('cloudFirebaseSecret').value = cfg.firebaseSecret || '';
+    }
+  } else {
+    switchCloudProviderTab('github');
+  }
+  updateCloudSyncUI();
+  const modal = document.getElementById('cloudSyncModal');
+  modal.classList.remove('hidden');
+  setTimeout(() => modal.classList.add('modal-show'), 10);
+}
+
+function closeCloudSyncModal() {
+  const modal = document.getElementById('cloudSyncModal');
+  modal.classList.remove('modal-show');
+  setTimeout(() => modal.classList.add('hidden'), 200);
+}
+
+function switchCloudProviderTab(provider) {
+  activeCloudProviderTab = provider;
+  const tabGh = document.getElementById('tabProviderGithub');
+  const tabFb = document.getElementById('tabProviderFirebase');
+  const panelGh = document.getElementById('panelGithubSync');
+  const panelFb = document.getElementById('panelFirebaseSync');
+
+  if (provider === 'github') {
+    tabGh.className = 'py-2 px-3 text-xs font-bold rounded-lg bg-white text-indigo-700 shadow-sm transition flex items-center justify-center gap-1.5';
+    tabFb.className = 'py-2 px-3 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-800 transition flex items-center justify-center gap-1.5';
+    panelGh.classList.remove('hidden');
+    panelFb.classList.add('hidden');
+  } else {
+    tabFb.className = 'py-2 px-3 text-xs font-bold rounded-lg bg-white text-indigo-700 shadow-sm transition flex items-center justify-center gap-1.5';
+    tabGh.className = 'py-2 px-3 text-xs font-bold rounded-lg text-slate-600 hover:text-slate-800 transition flex items-center justify-center gap-1.5';
+    panelFb.classList.remove('hidden');
+    panelGh.classList.add('hidden');
+  }
+}
+
+function toggleTokenVisibility() {
+  const input = document.getElementById('cloudGithubToken');
+  const icon = document.getElementById('tokenEyeIcon');
+  if (input.type === 'password') {
+    input.type = 'text';
+    icon.className = 'fa-regular fa-eye-slash';
+  } else {
+    input.type = 'password';
+    icon.className = 'fa-regular fa-eye';
+  }
+}
+
+async function githubApiFetch(url, token, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    cache: 'no-store',
+    headers: {
+      'Accept': 'application/vnd.github+json',
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {})
+    }
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const err = new Error(`GitHub API ${res.status}: ${errText}`);
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+async function findOrCreateSyncGist(token) {
+  const user = await githubApiFetch('https://api.github.com/user', token);
+  const gists = await githubApiFetch('https://api.github.com/gists?per_page=100', token);
+  const existing = gists.find(g => g.files && g.files[GIST_FILENAME]);
+  if (existing) {
+    return { gistId: existing.id, username: user.login, isNew: false };
+  }
+
+  const initialPayload = {
+    subscriptions: isLocalUserModified() ? subscriptions : [],
+    deletedIds: isLocalUserModified() ? deletedIds : {},
+    updatedAt: new Date().toISOString()
+  };
+
+  const created = await githubApiFetch('https://api.github.com/gists', token, {
+    method: 'POST',
+    body: JSON.stringify({
+      description: GIST_DESCRIPTION,
+      public: false,
+      files: {
+        [GIST_FILENAME]: {
+          content: JSON.stringify(initialPayload, null, 2)
+        }
+      }
+    })
+  });
+
+  return { gistId: created.id, username: user.login, isNew: true };
+}
+
+function normalizeRemotePayload(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { subscriptions: [], deletedIds: {} };
+  }
+  if (Array.isArray(raw)) {
+    return { subscriptions: raw, deletedIds: {} };
+  }
+  return {
+    subscriptions: Array.isArray(raw.subscriptions) ? raw.subscriptions : [],
+    deletedIds: (raw.deletedIds && typeof raw.deletedIds === 'object') ? raw.deletedIds : {}
+  };
+}
+
+async function pullRemoteCloudData(cfg) {
+  if (cfg.provider === 'github') {
+    let gist;
+    try {
+      gist = await githubApiFetch(`https://api.github.com/gists/${cfg.gistId}`, cfg.token);
+    } catch (e) {
+      if (e.status === 404) {
+        const recreated = await findOrCreateSyncGist(cfg.token);
+        cfg.gistId = recreated.gistId;
+        saveCloudConfig(cfg);
+        gist = await githubApiFetch(`https://api.github.com/gists/${cfg.gistId}`, cfg.token);
+      } else {
+        throw e;
+      }
+    }
+    const fileObj = gist.files && gist.files[GIST_FILENAME];
+    if (!fileObj || !fileObj.content) return { subscriptions: [], deletedIds: {} };
+    try {
+      return normalizeRemotePayload(JSON.parse(fileObj.content));
+    } catch {
+      return { subscriptions: [], deletedIds: {} };
+    }
+  }
+
+  if (cfg.provider === 'firebase') {
+    const base = cfg.firebaseUrl.replace(/\/+$/, '');
+    const authParam = cfg.firebaseSecret ? `?auth=${encodeURIComponent(cfg.firebaseSecret)}` : '';
+    const res = await fetch(`${base}/submanager_data.json${authParam}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`Firebase GET ${res.status}`);
+    const data = await res.json();
+    return normalizeRemotePayload(data);
+  }
+
+  return { subscriptions: [], deletedIds: {} };
+}
+
+async function pushRemoteCloudData(cfg, payload) {
+  if (cfg.provider === 'github') {
+    await githubApiFetch(`https://api.github.com/gists/${cfg.gistId}`, cfg.token, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        files: {
+          [GIST_FILENAME]: {
+            content: JSON.stringify(payload, null, 2)
+          }
+        }
+      })
+    });
+    return;
+  }
+
+  if (cfg.provider === 'firebase') {
+    const base = cfg.firebaseUrl.replace(/\/+$/, '');
+    const authParam = cfg.firebaseSecret ? `?auth=${encodeURIComponent(cfg.firebaseSecret)}` : '';
+    const res = await fetch(`${base}/submanager_data.json${authParam}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`Firebase PUT ${res.status}`);
+  }
+}
+
+function mergeCloudAndLocal(localSubs, localDeleted, remoteSubs, remoteDeleted, localModified) {
+  const effectiveLocalSubs = localModified ? localSubs : [];
+  const effectiveLocalDeleted = localModified ? localDeleted : {};
+
+  const mergedDeleted = { ...effectiveLocalDeleted };
+  Object.keys(remoteDeleted || {}).forEach(id => {
+    const t = remoteDeleted[id];
+    if (typeof t === 'number' && (!mergedDeleted[id] || t > mergedDeleted[id])) {
+      mergedDeleted[id] = t;
+    }
+  });
+
+  const byId = new Map();
+  const consider = (item) => {
+    if (!item || !item.id || !item.customerName) return;
+    const itemTime = new Date(item.updatedAt || item.createdAt || 0).getTime() || 0;
+    const delTime = mergedDeleted[item.id] || 0;
+    if (delTime > 0 && delTime >= itemTime) {
+      return;
+    }
+    if (!byId.has(item.id)) {
+      byId.set(item.id, item);
+    } else {
+      const prev = byId.get(item.id);
+      const prevTime = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
+      if (itemTime > prevTime) {
+        byId.set(item.id, item);
+      }
+    }
+  };
+
+  effectiveLocalSubs.forEach(consider);
+  (remoteSubs || []).forEach(consider);
+
+  return {
+    subscriptions: Array.from(byId.values()),
+    deletedIds: mergedDeleted
+  };
+}
+
+async function syncWithCloud(showFeedback = false) {
+  const cfg = getCloudConfig();
+  if (!cfg || isCloudSyncing) return;
+
+  isCloudSyncing = true;
+  updateCloudSyncUI('syncing');
+
+  try {
+    const remote = await pullRemoteCloudData(cfg);
+    const localMod = isLocalUserModified();
+    const merged = mergeCloudAndLocal(subscriptions, deletedIds, remote.subscriptions, remote.deletedIds, localMod);
+
+    const localChanged = !areSubscriptionsEqual(subscriptions, merged.subscriptions) ||
+      JSON.stringify(deletedIds) !== JSON.stringify(merged.deletedIds) ||
+      (!localMod && merged.subscriptions.length > 0);
+
+    if (localChanged) {
+      subscriptions = merged.subscriptions;
+      deletedIds = merged.deletedIds;
+      saveSubscriptions(true, { skipCloudPush: true });
+      populatePlanFilterDropdown();
+      renderApp();
+    }
+
+    const hasPending = localStorage.getItem(CLOUD_PENDING_KEY) === 'true';
+    const remoteDiffers = !areSubscriptionsEqual(remote.subscriptions, merged.subscriptions) ||
+      JSON.stringify(remote.deletedIds || {}) !== JSON.stringify(merged.deletedIds);
+
+    if (hasPending || remoteDiffers) {
+      await pushRemoteCloudData(cfg, {
+        subscriptions: merged.subscriptions,
+        deletedIds: merged.deletedIds,
+        updatedAt: new Date().toISOString()
+      });
+    }
+
+    localStorage.removeItem(CLOUD_PENDING_KEY);
+    cfg.lastSyncedAt = new Date().toISOString();
+    saveCloudConfig(cfg);
+    updateCloudSyncUI('idle');
+
+    // تنظيف هاش الرابط بعد المزامنة السحابية ليبقى الرابط نظيفاً
+    if (window.location.hash.includes('data=')) {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+
+    if (showFeedback) {
+      showToast(`تمت المزامنة بنجاح (${subscriptions.length} اشتراك)`, 'success');
+    }
+  } catch (e) {
+    console.error('Cloud sync error:', e);
+    updateCloudSyncUI('error');
+    if (showFeedback) {
+      if (e.status === 401 || e.status === 403) {
+        showToast('رمز GitHub غير صالح أو لا يملك صلاحية gist', 'error');
+      } else {
+        showToast('تعذر الاتصال بالسحابة، بياناتك محفوظة محلياً بأمان', 'error');
+      }
+    }
+  } finally {
+    isCloudSyncing = false;
+  }
+}
+
+async function saveAndConnectCloudSync() {
+  const btn = document.getElementById('btnSaveCloudSync');
+  const origHtml = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>جاري الربط والمزامنة...</span>';
+
+  try {
+    if (activeCloudProviderTab === 'github') {
+      const token = document.getElementById('cloudGithubToken').value.trim();
+      if (!token) {
+        showToast('يرجى إدخال GitHub Token أولاً', 'error');
+        return;
+      }
+      const { gistId, username, isNew } = await findOrCreateSyncGist(token);
+      saveCloudConfig({
+        provider: 'github',
+        token,
+        gistId,
+        username,
+        lastSyncedAt: null
+      });
+      await syncWithCloud(false);
+      showToast(
+        isNew
+          ? `تم إنشاء مساحة المزامنة السرية لحساب ${username} بنجاح!`
+          : `تم الربط ومزامنة اشتراكاتك من حساب ${username} بنجاح!`,
+        'success'
+      );
+      closeCloudSyncModal();
+    } else {
+      const firebaseUrl = document.getElementById('cloudFirebaseUrl').value.trim().replace(/\/+$/, '');
+      const firebaseSecret = document.getElementById('cloudFirebaseSecret').value.trim();
+      if (!firebaseUrl || !firebaseUrl.startsWith('https://')) {
+        showToast('يرجى إدخال رابط Firebase صحيح يبدأ بـ https://', 'error');
+        return;
+      }
+      saveCloudConfig({
+        provider: 'firebase',
+        firebaseUrl,
+        firebaseSecret,
+        lastSyncedAt: null
+      });
+      await syncWithCloud(false);
+      showToast('تم الربط والمزامنة مع Firebase بنجاح!', 'success');
+      closeCloudSyncModal();
+    }
+  } catch (e) {
+    console.error('Connect cloud error:', e);
+    if (e.status === 401 || e.status === 403) {
+      showToast('الرمز غير صحيح أو ينقصه صلاحية gist', 'error');
+    } else {
+      showToast('فشل الربط! تأكد من الاتصال بالإنترنت وصحة البيانات', 'error');
+    }
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = origHtml;
+  }
+}
+
+function disconnectCloudSync() {
+  if (!confirm('هل تريد فصل المزامنة السحابية عن هذا الجهاز؟ (ستبقى اشتراكاتك محفوظة محلياً)')) return;
+  localStorage.removeItem(CLOUD_CONFIG_KEY);
+  localStorage.removeItem(CLOUD_PENDING_KEY);
+  updateCloudSyncUI();
+  syncUrlHash();
+  closeCloudSyncModal();
+  showToast('تم فصل المزامنة السحابية عن هذا الجهاز', 'info');
+}
+
 // تهيئة جميع مستمعي الأحداث
 function initEventListeners() {
+  // زر المزامنة السحابية التلقائية
+  const btnCloudSync = document.getElementById('btnCloudSync');
+  if (btnCloudSync) {
+    btnCloudSync.addEventListener('click', openCloudSyncModal);
+  }
+
+  // مزامنة عند عودة المستخدم للتبويب أو عودة الإنترنت
+  window.addEventListener('focus', () => {
+    if (getCloudConfig()) syncWithCloud(false);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && getCloudConfig()) syncWithCloud(false);
+  });
+  window.addEventListener('online', () => {
+    if (getCloudConfig()) syncWithCloud(false);
+  });
+
   // زر نسخ رابط المزامنة
   const btnCopySync = document.getElementById('btnCopySyncLink');
   if (btnCopySync) {
@@ -409,6 +925,7 @@ function initEventListeners() {
     if (e.target.id === 'subscriptionModal') closeSubscriptionModal();
     if (e.target.id === 'renewModal') closeRenewModal();
     if (e.target.id === 'syncConflictModal') resolveSyncConflict('cancel');
+    if (e.target.id === 'cloudSyncModal') closeCloudSyncModal();
   });
 
   // إغلاق بالـ Escape
@@ -417,6 +934,7 @@ function initEventListeners() {
       closeSubscriptionModal();
       closeRenewModal();
       resolveSyncConflict('cancel');
+      closeCloudSyncModal();
     }
   });
 }
@@ -977,8 +1495,9 @@ function deleteSubscription(id) {
   if (!sub) return;
 
   if (confirm(`هل أنت متأكد من رغبتك في حذف اشتراك الزبون "${sub.customerName}" (${sub.subType})؟`)) {
+    deletedIds[id] = Date.now();
     subscriptions = subscriptions.filter(s => s.id !== id);
-    saveSubscriptions();
+    saveSubscriptions(true);
     populatePlanFilterDropdown();
     renderApp();
     showToast('تم حذف الاشتراك بنجاح', 'info');
@@ -1083,7 +1602,7 @@ function handleImportBackup(e) {
       const imported = JSON.parse(evt.target.result);
       if (Array.isArray(imported)) {
         if (confirm(`تم العثور على ${imported.length} اشتراك. هل تريد استبدال البيانات الحالية بالنسخة المستوردة؟`)) {
-          subscriptions = imported;
+          applyReplacedSubscriptions(imported);
           saveSubscriptions(true);
           populatePlanFilterDropdown();
           renderApp();
