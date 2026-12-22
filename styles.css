@@ -1,4 +1,4 @@
-/* Custom styles for Customer Subscriptions App - Instagram Edition */
+/* Custom styles for Customer Subscriptions App */
 
 /* Smooth font rendering */
 body {
@@ -73,11 +73,6 @@ body {
 }
 .action-btn:hover {
   transform: translateY(-1px);
-}
-
-/* Instagram gradient button styling */
-.ig-gradient {
-  background: linear-gradient(45deg, #f09433 0%, #e6683c 25%, #dc2743 50%, #cc2366 75%, #bc1888 100%);
 }
 
 /* Print Styles */

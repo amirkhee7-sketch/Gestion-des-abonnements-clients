@@ -1,13 +1,15 @@
 /**
  * تطبيق نظام إدارة اشتراكات الزبائن
- * Customer Subscriptions Manager - Instagram Edition
+ * Customer Subscriptions Manager
  */
 
-// المفتاح المستخدم للتخزين المحلي
+// المفاتيح المستخدمة للتخزين المحلي (نحتفظ بنفس المفتاح لضمان عدم ضياع بيانات المستخدمين الحالية)
 const STORAGE_KEY = 'customer_subscriptions_ig_v2';
+const USER_MODIFIED_KEY = 'customer_subscriptions_user_modified';
 
 // حالة التطبيق (State)
 let subscriptions = [];
+let pendingUrlSubscriptions = null;
 let currentFilter = {
   status: 'all',      // 'all' | 'active' | 'expiring_soon' | 'expired'
   plan: 'all',        // 'all' | 'Netflix 4K' | ...
@@ -35,7 +37,6 @@ const DEFAULT_SAMPLE_DATA = () => {
     {
       id: 'sub_' + (Date.now() - 3000),
       customerName: 'محمد بن سالم',
-      instagramHandle: 'mohamed_bs',
       customerPhone: '0551234567',
       subType: 'Netflix 4K',
       purchaseDate: formatToDateTimeLocal(activeStart),
@@ -50,7 +51,6 @@ const DEFAULT_SAMPLE_DATA = () => {
     {
       id: 'sub_' + (Date.now() - 2000),
       customerName: 'كريم عبد القادر',
-      instagramHandle: 'karim_tv_dz',
       customerPhone: '0669876543',
       subType: 'IPTV Smarters',
       purchaseDate: formatToDateTimeLocal(soonStart),
@@ -59,13 +59,12 @@ const DEFAULT_SAMPLE_DATA = () => {
       expireDate: formatToDateTimeLocal(soonEnd),
       price: 2500,
       paymentStatus: 'paid',
-      notes: 'كود التفعيل ينتهي قريباً - أرسل له تذكير على إنستغرام',
+      notes: 'كود التفعيل ينتهي قريباً',
       createdAt: soonStart.toISOString()
     },
     {
       id: 'sub_' + (Date.now() - 1000),
       customerName: 'ياسين بلقاسم',
-      instagramHandle: 'yassine.design',
       customerPhone: '0770112233',
       subType: 'Canva Pro',
       purchaseDate: formatToDateTimeLocal(expStart),
@@ -83,9 +82,9 @@ const DEFAULT_SAMPLE_DATA = () => {
 // ========================================================
 // دالة التهيئة عند بدء تحميل الصفحة
 // ========================================================
-document.addEventListener('DOMContentLoaded', () => {
-  loadSubscriptions();
+document.addEventListener('DOMContentLoaded', async () => {
   initEventListeners();
+  await loadSubscriptions();
   updateLiveClock();
   setInterval(updateLiveClock, 1000);
   
@@ -96,62 +95,269 @@ document.addEventListener('DOMContentLoaded', () => {
   }, 60000);
 });
 
-// تحميل البيانات من LocalStorage
-function loadSubscriptions() {
+// تحويل مصفوفة بايتات إلى Base64Url بدون تجاوز حد المكدس
+function uint8ToBase64Url(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlToUint8(base64Url) {
+  let base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
+  while (base64.length % 4) base64 += '=';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+// تشفير وضغط الاشتراكات داخل الرابط (#data=...)
+async function encodeSubscriptionsForUrl(subs) {
+  const json = JSON.stringify(subs);
+  const bytes = new TextEncoder().encode(json);
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const cs = new CompressionStream('deflate-raw');
+      const writer = cs.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      const compressed = await new Response(cs.readable).arrayBuffer();
+      return 'z_' + uint8ToBase64Url(new Uint8Array(compressed));
+    } catch (e) {
+      console.warn('CompressionStream fallback:', e);
+    }
+  }
+  return 'u_' + uint8ToBase64Url(bytes);
+}
+
+// فك تشفير الاشتراكات من الرابط
+async function decodeSubscriptionsFromUrl(hashStr) {
+  if (!hashStr || !hashStr.includes('data=')) return null;
+  const match = hashStr.match(/data=([A-Za-z0-9_-]+)/);
+  if (!match) return null;
+  const token = match[1];
+  let jsonStr = '';
+
+  if (token.startsWith('z_') && typeof DecompressionStream !== 'undefined') {
+    const bytes = base64UrlToUint8(token.slice(2));
+    const ds = new DecompressionStream('deflate-raw');
+    const writer = ds.writable.getWriter();
+    writer.write(bytes);
+    writer.close();
+    const decompressed = await new Response(ds.readable).arrayBuffer();
+    jsonStr = new TextDecoder().decode(decompressed);
+  } else if (token.startsWith('u_')) {
+    const bytes = base64UrlToUint8(token.slice(2));
+    jsonStr = new TextDecoder().decode(bytes);
+  } else {
+    return null;
+  }
+
+  const parsed = JSON.parse(jsonStr);
+  if (!Array.isArray(parsed)) return null;
+  return parsed.filter(item => item && typeof item === 'object' && item.customerName && item.subType);
+}
+
+// تحديث رابط المتصفح ليتضمن أحدث الاشتراكات دائماً
+async function syncUrlHash() {
+  try {
+    const encoded = await encodeSubscriptionsForUrl(subscriptions);
+    const newHash = '#data=' + encoded;
+    if (window.location.hash !== newHash) {
+      history.replaceState(null, '', newHash);
+    }
+  } catch (e) {
+    console.warn('Could not sync URL hash:', e);
+  }
+}
+
+function areSubscriptionsEqual(listA, listB) {
+  return JSON.stringify(listA) === JSON.stringify(listB);
+}
+
+// التحقق من وجود بيانات قادمة عبر الرابط ومعالجتها بأمان
+async function checkAndApplyUrlData(hasExistingUserData) {
+  if (!window.location.hash || !window.location.hash.includes('data=')) {
+    await syncUrlHash();
+    return;
+  }
+
+  try {
+    const urlSubs = await decodeSubscriptionsFromUrl(window.location.hash);
+    if (!urlSubs) {
+      await syncUrlHash();
+      return;
+    }
+
+    if (!hasExistingUserData) {
+      subscriptions = urlSubs;
+      saveSubscriptions(true);
+      showToast(`تم فتح ${urlSubs.length} اشتراك من الرابط بنجاح!`, 'success');
+      return;
+    }
+
+    if (areSubscriptionsEqual(subscriptions, urlSubs)) {
+      return;
+    }
+
+    // يوجد بيانات مختلفة على الجهازين: نعرض خيارات الاستبدال أو الدمج للمستخدم
+    pendingUrlSubscriptions = urlSubs;
+    const desc = document.getElementById('syncConflictDesc');
+    if (desc) {
+      desc.textContent = `الرابط يحتوي على (${urlSubs.length}) اشتراك، بينما يوجد على هذا المتصفح (${subscriptions.length}) اشتراك محفوظ مسبقاً. اختر كيف تريد المتابعة:`;
+    }
+    openSyncConflictModal();
+  } catch (e) {
+    console.error('Error decoding URL subscriptions:', e);
+    showToast('تعذر قراءة بيانات الاشتراكات من الرابط', 'error');
+    await syncUrlHash();
+  }
+}
+
+// تحميل البيانات من LocalStorage ومن الرابط
+async function loadSubscriptions() {
+  let hasExistingUserData = false;
+
   try {
     const data = localStorage.getItem(STORAGE_KEY);
+    const modifiedFlag = localStorage.getItem(USER_MODIFIED_KEY);
+
     if (data) {
       subscriptions = JSON.parse(data);
+      hasExistingUserData = modifiedFlag !== 'false';
     } else {
       // تفقد إذا كانت هناك بيانات من النسخة السابقة وترقيتها
       const oldData = localStorage.getItem('customer_subscriptions_v1');
       if (oldData) {
         try {
-          const oldList = JSON.parse(oldData);
-          subscriptions = oldList.map(item => ({
-            ...item,
-            instagramHandle: item.instagramHandle || (item.customerPhone ? 'user_' + item.customerPhone.slice(-4) : 'customer')
-          }));
+          subscriptions = JSON.parse(oldData);
+          hasExistingUserData = true;
+          saveSubscriptions(true);
         } catch {
           subscriptions = DEFAULT_SAMPLE_DATA();
+          saveSubscriptions(false);
         }
       } else {
         subscriptions = DEFAULT_SAMPLE_DATA();
+        saveSubscriptions(false);
       }
-      saveSubscriptions();
     }
   } catch (e) {
     console.error('Error loading subscriptions:', e);
     subscriptions = DEFAULT_SAMPLE_DATA();
+    saveSubscriptions(false);
   }
-  
+
+  await checkAndApplyUrlData(hasExistingUserData);
   populatePlanFilterDropdown();
   renderQuickPlanPills();
   renderApp();
 }
 
-// حفظ البيانات في LocalStorage
-function saveSubscriptions() {
+// حفظ البيانات في LocalStorage وتحديث الرابط
+function saveSubscriptions(isUserModified = true) {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(subscriptions));
+    localStorage.setItem(USER_MODIFIED_KEY, isUserModified ? 'true' : 'false');
+    syncUrlHash();
   } catch (e) {
     showToast('خطأ في حفظ البيانات في المتصفح', 'error');
   }
 }
 
-// تنظيف اسم مستخدم إنستغرام
-function cleanInstagramHandle(handle) {
-  if (!handle) return '';
-  return handle
-    .trim()
-    .replace(/^@+/, '')
-    .replace(/^https?:\/\/(www\.)?instagram\.com\//i, '')
-    .replace(/\/.*$/, '')
-    .trim();
+function openSyncConflictModal() {
+  const modal = document.getElementById('syncConflictModal');
+  if (!modal) return;
+  modal.classList.remove('hidden');
+  setTimeout(() => modal.classList.add('modal-show'), 10);
+}
+
+function closeSyncConflictModal() {
+  const modal = document.getElementById('syncConflictModal');
+  if (!modal) return;
+  modal.classList.remove('modal-show');
+  setTimeout(() => modal.classList.add('hidden'), 200);
+}
+
+function resolveSyncConflict(action) {
+  if (action === 'replace' && Array.isArray(pendingUrlSubscriptions)) {
+    subscriptions = pendingUrlSubscriptions;
+    saveSubscriptions(true);
+    showToast(`تم استبدال القائمة بـ ${subscriptions.length} اشتراك من الرابط`, 'success');
+  } else if (action === 'merge' && Array.isArray(pendingUrlSubscriptions)) {
+    const mapById = new Map(subscriptions.map(item => [item.id, item]));
+    let added = 0;
+    pendingUrlSubscriptions.forEach(item => {
+      if (!mapById.has(item.id)) {
+        mapById.set(item.id, item);
+        added++;
+      } else {
+        const existing = mapById.get(item.id);
+        const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+        const incomingTime = new Date(item.updatedAt || item.createdAt || 0).getTime();
+        if (incomingTime > existingTime) {
+          mapById.set(item.id, item);
+        }
+      }
+    });
+    subscriptions = Array.from(mapById.values());
+    saveSubscriptions(true);
+    showToast(`تم دمج الاشتراكات بنجاح (إضافة ${added} اشتراك جديد)`, 'success');
+  } else {
+    syncUrlHash();
+    showToast('تم الاحتفاظ باشتراكات هذا الجهاز', 'info');
+  }
+
+  pendingUrlSubscriptions = null;
+  closeSyncConflictModal();
+  populatePlanFilterDropdown();
+  renderApp();
+}
+
+async function copySyncLink() {
+  await syncUrlHash();
+  const url = window.location.href;
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('تم نسخ رابط المزامنة! افتحه على الحاسوب أو الهاتف لفتح نفس الاشتراكات.', 'success');
+  } catch {
+    const tempInput = document.createElement('textarea');
+    tempInput.value = url;
+    tempInput.style.position = 'fixed';
+    tempInput.style.opacity = '0';
+    document.body.appendChild(tempInput);
+    tempInput.select();
+    try {
+      document.execCommand('copy');
+      showToast('تم نسخ رابط المزامنة! افتحه على الحاسوب أو الهاتف لفتح نفس الاشتراكات.', 'success');
+    } catch {
+      showToast('انسخ الرابط مباشرة من شريط العنوان في المتصفح', 'info');
+    }
+    tempInput.remove();
+  }
 }
 
 // تهيئة جميع مستمعي الأحداث
 function initEventListeners() {
+  // زر نسخ رابط المزامنة
+  const btnCopySync = document.getElementById('btnCopySyncLink');
+  if (btnCopySync) {
+    btnCopySync.addEventListener('click', copySyncLink);
+  }
+
+  // الاستجابة عند لصق رابط مزامنة جديد في نفس التبويب
+  window.addEventListener('hashchange', async () => {
+    const modifiedFlag = localStorage.getItem(USER_MODIFIED_KEY);
+    await checkAndApplyUrlData(modifiedFlag !== 'false');
+    populatePlanFilterDropdown();
+    renderApp();
+  });
+
   // زر فتح نافذة إضافة اشتراك
   document.getElementById('btnOpenAddModal').addEventListener('click', () => {
     openSubscriptionModal();
@@ -202,7 +408,7 @@ function initEventListeners() {
   window.addEventListener('click', (e) => {
     if (e.target.id === 'subscriptionModal') closeSubscriptionModal();
     if (e.target.id === 'renewModal') closeRenewModal();
-    if (e.target.id === 'instagramModal') closeInstagramModal();
+    if (e.target.id === 'syncConflictModal') resolveSyncConflict('cancel');
   });
 
   // إغلاق بالـ Escape
@@ -210,7 +416,7 @@ function initEventListeners() {
     if (e.key === 'Escape') {
       closeSubscriptionModal();
       closeRenewModal();
-      closeInstagramModal();
+      resolveSyncConflict('cancel');
     }
   });
 }
@@ -469,15 +675,14 @@ function renderSubscriptionsTable() {
       return false;
     }
 
-    // البحث النصي (الاسم، حساب إنستغرام، الهاتف، نوع الاشتراك، الملاحظات)
+    // البحث النصي (الاسم، الهاتف، نوع الاشتراك، الملاحظات)
     if (currentFilter.search) {
       const q = currentFilter.search;
       const matchName = sub.customerName?.toLowerCase().includes(q);
-      const matchIg = sub.instagramHandle?.toLowerCase().includes(q);
       const matchPhone = sub.customerPhone?.toLowerCase().includes(q);
       const matchType = sub.subType?.toLowerCase().includes(q);
       const matchNotes = sub.notes?.toLowerCase().includes(q);
-      if (!matchName && !matchIg && !matchPhone && !matchType && !matchNotes) {
+      if (!matchName && !matchPhone && !matchType && !matchNotes) {
         return false;
       }
     }
@@ -532,7 +737,6 @@ function renderSubscriptionsTable() {
 
     // وصف المدة
     const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
-    const cleanIg = cleanInstagramHandle(sub.instagramHandle);
 
     return `
       <tr class="hover:bg-slate-50/80 transition duration-150 group">
@@ -541,10 +745,10 @@ function renderSubscriptionsTable() {
           ${index + 1}
         </td>
 
-        <!-- اسم الزبون وحساب إنستغرام -->
+        <!-- اسم الزبون -->
         <td class="py-3.5 px-4">
           <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-purple-100 to-pink-100 border border-pink-200 flex items-center justify-center font-bold text-pink-700 text-xs shadow-sm">
+            <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-100 to-purple-100 border border-indigo-200 flex items-center justify-center font-bold text-indigo-700 text-xs shadow-sm">
               ${escapeHtml(sub.customerName.charAt(0))}
             </div>
             <div>
@@ -552,17 +756,12 @@ function renderSubscriptionsTable() {
                 ${escapeHtml(sub.customerName)}
                 ${sub.notes ? `<i class="fa-solid fa-note-sticky text-amber-500 text-[11px]" title="${escapeHtml(sub.notes)}"></i>` : ''}
               </div>
-              <div class="flex items-center gap-2 mt-1">
-                ${cleanIg ? `
-                  <a href="https://instagram.com/${cleanIg}" target="_blank" class="inline-flex items-center gap-1 text-xs font-mono font-semibold text-pink-600 hover:text-pink-700 hover:underline bg-pink-50 px-2 py-0.5 rounded-md border border-pink-100" dir="ltr" title="فتح الملف الشخصي على إنستغرام">
-                    <i class="fa-brands fa-instagram text-xs"></i>
-                    <span>@${escapeHtml(cleanIg)}</span>
-                  </a>
-                ` : `
-                  <span class="text-xs text-slate-400 italic">بدون حساب IG</span>
-                `}
-                ${sub.customerPhone ? `<span class="text-[11px] text-slate-400" dir="ltr"><i class="fa-solid fa-phone text-[9px] text-slate-300"></i> ${escapeHtml(sub.customerPhone)}</span>` : ''}
-              </div>
+              ${sub.customerPhone ? `
+                <div class="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-500" dir="ltr">
+                  <i class="fa-solid fa-phone text-[9px] text-slate-400"></i>
+                  <span>${escapeHtml(sub.customerPhone)}</span>
+                </div>
+              ` : ''}
             </div>
           </div>
         </td>
@@ -612,11 +811,6 @@ function renderSubscriptionsTable() {
             <!-- تجديد -->
             <button onclick="openRenewModal('${sub.id}')" title="تجديد الاشتراك" class="action-btn w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
               <i class="fa-solid fa-arrows-rotate text-xs"></i>
-            </button>
-
-            <!-- مراسلة إنستغرام -->
-            <button onclick="openInstagramModal('${sub.id}')" title="مراسلة الزبون على إنستغرام" class="action-btn w-8 h-8 rounded-lg bg-gradient-to-tr from-[#f09433] via-[#dc2743] to-[#bc1888] text-white hover:opacity-90 transition flex items-center justify-center shadow-sm">
-              <i class="fa-brands fa-instagram text-sm"></i>
             </button>
 
             <!-- تعديل -->
@@ -678,7 +872,6 @@ function openSubscriptionModal(editId = null) {
     icon.className = 'fa-solid fa-user-pen';
     document.getElementById('editSubscriptionId').value = sub.id;
     document.getElementById('custName').value = sub.customerName;
-    document.getElementById('custInstagram').value = sub.instagramHandle || '';
     document.getElementById('custPhone').value = sub.customerPhone || '';
     document.getElementById('subTypeInput').value = sub.subType;
     document.getElementById('subPurchaseDate').value = sub.purchaseDate;
@@ -717,8 +910,6 @@ function handleFormSubmit(e) {
 
   const editId = document.getElementById('editSubscriptionId').value;
   const customerName = document.getElementById('custName').value.trim();
-  const rawInstagram = document.getElementById('custInstagram').value.trim();
-  const instagramHandle = cleanInstagramHandle(rawInstagram);
   const customerPhone = document.getElementById('custPhone').value.trim();
   const subType = document.getElementById('subTypeInput').value.trim();
   const purchaseDate = document.getElementById('subPurchaseDate').value;
@@ -741,7 +932,6 @@ function handleFormSubmit(e) {
       subscriptions[index] = {
         ...subscriptions[index],
         customerName,
-        instagramHandle,
         customerPhone,
         subType,
         purchaseDate,
@@ -760,7 +950,6 @@ function handleFormSubmit(e) {
     const newSubscription = {
       id: 'sub_' + Date.now(),
       customerName,
-      instagramHandle,
       customerPhone,
       subType,
       purchaseDate,
@@ -811,9 +1000,6 @@ function openRenewModal(id) {
   document.getElementById('renewSubscriptionId').value = sub.id;
   document.getElementById('renewCustomerName').textContent = sub.customerName;
   document.getElementById('renewPlanName').textContent = sub.subType;
-  
-  const cleanIg = cleanInstagramHandle(sub.instagramHandle);
-  document.getElementById('renewCustomerIg').textContent = cleanIg ? `@${cleanIg}` : 'بدون حساب';
   
   const currExp = new Date(sub.expireDate);
   document.getElementById('renewCurrentExpire').textContent = currExp.toLocaleDateString('ar-EG') + ' ' + currExp.toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'});
@@ -873,132 +1059,6 @@ function closeRenewModal() {
 }
 
 // ========================================================
-// نافذة مراسلة إنستغرام (Instagram Direct Message Modal)
-// ========================================================
-let currentIgSub = null;
-let currentTemplateType = 'expiring_soon';
-
-function openInstagramModal(id) {
-  const sub = subscriptions.find(s => s.id === id);
-  if (!sub) return;
-
-  currentIgSub = sub;
-  const cleanIg = cleanInstagramHandle(sub.instagramHandle);
-
-  document.getElementById('igCustomerInfo').textContent = `${sub.customerName} • ${sub.subType}`;
-  document.getElementById('igHandleDisplay').textContent = cleanIg ? `@${cleanIg}` : 'لم يُحدد معرف';
-  
-  const profileLink = document.getElementById('igProfileLink');
-  if (cleanIg) {
-    profileLink.href = `https://instagram.com/${cleanIg}`;
-    profileLink.classList.remove('pointer-events-none', 'opacity-50');
-  } else {
-    profileLink.href = '#';
-    profileLink.classList.add('pointer-events-none', 'opacity-50');
-  }
-
-  // اختيار القالب المناسب تلقائياً حسب حالة الاشتراك
-  const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
-  if (statusInfo.status === 'expired') {
-    setInstagramTemplate('expired');
-  } else if (statusInfo.status === 'expiring_soon') {
-    setInstagramTemplate('expiring_soon');
-  } else {
-    setInstagramTemplate('welcome');
-  }
-
-  const modal = document.getElementById('instagramModal');
-  modal.classList.remove('hidden');
-  setTimeout(() => modal.classList.add('modal-show'), 10);
-}
-
-function closeInstagramModal() {
-  const modal = document.getElementById('instagramModal');
-  modal.classList.remove('modal-show');
-  setTimeout(() => modal.classList.add('hidden'), 200);
-}
-
-function setInstagramTemplate(type) {
-  if (!currentIgSub) return;
-  currentTemplateType = type;
-
-  // تمييز الزر المختار
-  document.querySelectorAll('.ig-tmpl-btn').forEach(btn => {
-    btn.classList.remove('ring-2', 'ring-purple-600', 'shadow-sm');
-  });
-  const activeBtn = document.getElementById(`tmplBtn-${type}`);
-  if (activeBtn) activeBtn.classList.add('ring-2', 'ring-purple-600', 'shadow-sm');
-
-  const sub = currentIgSub;
-  const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
-  const expDate = new Date(sub.expireDate);
-  const formattedExpire = expDate.toLocaleDateString('ar-EG') + ' ' + expDate.toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'});
-  const pDate = new Date(sub.purchaseDate);
-  const formattedPurchase = pDate.toLocaleDateString('ar-EG');
-  const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
-
-  let message = '';
-  switch (type) {
-    case 'expiring_soon':
-      message = `مرحباً أخي الكريم ${sub.customerName} 👋\n\nنود تذكيرك بأن اشتراكك في باقة (${sub.subType}) أوشك على الانتهاء في تاريخ ${formattedExpire} (${statusInfo.timeText}). ⏳\n\nلتجنب توقف الخدمة والتجديد مقدماً بكل سهولة، يرجى مراسلتنا هنا لتأكيد التجديد.\nشكراً لثقتك الدائمة بنا! ✨`;
-      break;
-    case 'expired':
-      message = `مرحباً أخي ${sub.customerName} 👋\n\nنحيطك علماً بأن اشتراكك في باقة (${sub.subType}) قد انتهى بتاريخ ${formattedExpire}. ⚠️\n\nإذا كنت ترغب في تجديد الاشتراك والاستمرار بالخدمة، نحن جاهزون لتفعيله لك فوراً. 🚀\nيسعدنا تواصلك معنا دائماً!`;
-      break;
-    case 'welcome':
-      message = `أهلاً وسهلاً بك أخي ${sub.customerName} معنا! 🌟\n\nتم تفعيل اشتراكك بنجاح في باقة (${sub.subType}).\n📅 تاريخ البدء: ${formattedPurchase}\n⏳ المدة: ${durationLabel}\n🔒 تاريخ الانتهاء: ${formattedExpire}\n\nنتمنى لك تجربة ممتازة، ونحن دائماً في خدمتك لأي استفسار هنا عبر إنستغرام. 🙏`;
-      break;
-    case 'custom':
-      message = `مرحباً أخي ${sub.customerName}،\nبخصوص اشتراكك في باقة (${sub.subType}):\n\n`;
-      break;
-  }
-
-  document.getElementById('igMessageText').value = message;
-}
-
-function sendInstagramMessage() {
-  if (!currentIgSub) return;
-  const cleanIg = cleanInstagramHandle(currentIgSub.instagramHandle);
-  const text = document.getElementById('igMessageText').value.trim();
-
-  if (!text) {
-    showToast('نص الرسالة فارغ!', 'error');
-    return;
-  }
-
-  // نسخ النص تلقائياً إلى الحافظة
-  navigator.clipboard.writeText(text).then(() => {
-    showToast('تم نسخ نص الرسالة بنجاح! جاري فتح إنستغرام...', 'success');
-  }).catch(() => {
-    // خطوة احتياطية
-    const textarea = document.getElementById('igMessageText');
-    textarea.select();
-    document.execCommand('copy');
-    showToast('تم نسخ نص الرسالة! جاري فتح إنستغرام...', 'success');
-  });
-
-  // فتح محادثة إنستغرام المباشرة
-  if (cleanIg) {
-    // رابط ig.me المباشر للمحادثة (يعمل على الهاتف والحاسوب)
-    const directUrl = `https://ig.me/m/${cleanIg}`;
-    window.open(directUrl, '_blank');
-  } else {
-    // في حال لم يحدد حساب
-    window.open('https://instagram.com/direct/inbox/', '_blank');
-  }
-
-  closeInstagramModal();
-}
-
-function copyIgMessageText() {
-  const text = document.getElementById('igMessageText').value;
-  if (!text) return;
-  navigator.clipboard.writeText(text).then(() => {
-    showToast('تم نسخ نص الرسالة إلى الحافظة', 'success');
-  });
-}
-
-// ========================================================
 // التصدير والاستيراد (Export / Import / CSV)
 // ========================================================
 function exportBackupJSON() {
@@ -1006,7 +1066,7 @@ function exportBackupJSON() {
   const downloadAnchor = document.createElement('a');
   const dateStr = new Date().toISOString().slice(0, 10);
   downloadAnchor.setAttribute("href", dataStr);
-  downloadAnchor.setAttribute("download", `subscriptions_instagram_${dateStr}.json`);
+  downloadAnchor.setAttribute("download", `subscriptions_backup_${dateStr}.json`);
   document.body.appendChild(downloadAnchor);
   downloadAnchor.click();
   downloadAnchor.remove();
@@ -1023,11 +1083,8 @@ function handleImportBackup(e) {
       const imported = JSON.parse(evt.target.result);
       if (Array.isArray(imported)) {
         if (confirm(`تم العثور على ${imported.length} اشتراك. هل تريد استبدال البيانات الحالية بالنسخة المستوردة؟`)) {
-          subscriptions = imported.map(item => ({
-            ...item,
-            instagramHandle: item.instagramHandle || ''
-          }));
-          saveSubscriptions();
+          subscriptions = imported;
+          saveSubscriptions(true);
           populatePlanFilterDropdown();
           renderApp();
           showToast('تم استيراد البيانات بنجاح!', 'success');
@@ -1049,18 +1106,15 @@ function exportToCSV() {
     return;
   }
 
-  const headers = ['اسم الزبون', 'حساب إنستغرام', 'رابط إنستغرام', 'نوع الاشتراك', 'تاريخ الشراء', 'المدة', 'تاريخ الانتهاء', 'الحالة', 'السعر', 'ملاحظات'];
+  const headers = ['اسم الزبون', 'رقم الهاتف', 'نوع الاشتراك', 'تاريخ الشراء', 'المدة', 'تاريخ الانتهاء', 'الحالة', 'السعر', 'ملاحظات'];
   
   const rows = subscriptions.map(sub => {
     const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
     const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
-    const cleanIg = cleanInstagramHandle(sub.instagramHandle);
-    const igUrl = cleanIg ? `https://instagram.com/${cleanIg}` : '';
 
     return [
       `"${sub.customerName || ''}"`,
-      `"${cleanIg ? '@' + cleanIg : ''}"`,
-      `"${igUrl}"`,
+      `"${sub.customerPhone || ''}"`,
       `"${sub.subType || ''}"`,
       `"${sub.purchaseDate || ''}"`,
       `"${durationLabel}"`,
