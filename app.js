@@ -9,10 +9,12 @@ const USER_MODIFIED_KEY = 'customer_subscriptions_user_modified';
 const DELETED_KEY = 'customer_subscriptions_deleted_v1';
 const CLOUD_CONFIG_KEY = 'submanager_cloud_config_v1';
 const CLOUD_PENDING_KEY = 'submanager_cloud_pending_v1';
+const LANG_KEY = 'submanager_lang_v1';
 const GIST_FILENAME = 'submanager-subscriptions.json';
 const GIST_DESCRIPTION = 'SubManager Cloud Sync (Private)';
 
 // حالة التطبيق (State)
+let currentLang = localStorage.getItem(LANG_KEY) === 'en' ? 'en' : 'ar';
 let subscriptions = [];
 let deletedIds = {};
 let pendingUrlSubscriptions = null;
@@ -25,6 +27,431 @@ let currentFilter = {
   search: '',
   sortBy: 'expire_asc'
 };
+
+// قاموس اللغتين (العربية / الإنجليزية)
+const I18N = {
+  ar: {
+    pageTitle: 'نظام إدارة اشتراكات الزبائن | SubManager',
+    langSwitchBtn: 'English',
+    appTitle: 'إدارة اشتراكات الزبائن',
+    appSubtitle: 'متابعة دقيقة لمواعيد انتهاء الاشتراكات وحالة العملاء',
+    currentTime: 'الوقت الحالي',
+    cloudSyncIdle: 'المزامنة التلقائية',
+    cloudSyncing: 'جاري المزامنة...',
+    cloudSyncError: 'تعذر المزامنة',
+    cloudSyncConnected: 'متصل ✓',
+    cloudSyncTitle: 'المزامنة التلقائية السحابية بين الهاتف والحاسوب',
+    copySyncLink: 'نسخ رابط المزامنة',
+    copyLinkTitle: 'نسخ رابط يحتوي على جميع اشتراكاتك لفتحه في جهاز آخر',
+    exportBackup: 'تصدير نسخة',
+    exportTitle: 'تصدير نسخة احتياطية',
+    importBackup: 'استيراد',
+    importTitle: 'استيراد بيانات',
+    newSubscription: 'اشتراك جديد',
+    statsHeading: 'خانات الاشتراكات وحالتها',
+    statsHint: 'انقر على أي خانة لتصفية المشتركين فوراً',
+    statTotalLabel: 'إجمالي الاشتراكات',
+    statTotalSub: 'كل الاشتراكات المسجلة',
+    statActiveLabel: 'سارية ونشطة',
+    statActiveSub: 'اشتراكات صالحة ومستمرة',
+    statExpiringLabel: 'قربت على الانتهاء (≤ 3 أيام)',
+    statExpiringSub: 'تحتاج متابعة وتجديد قريباً',
+    statExpiredLabel: 'اشتراكات منتهية',
+    statExpiredSub: 'اشتراكات بحاجة للتجديد',
+    plansLabel: 'خانات الباقات:',
+    allPlansCount: 'كل الباقات ({count})',
+    searchPlaceholder: 'ابحث باسم الزبون، رقم الهاتف، نوع الاشتراك، أو الملاحظات...',
+    filterTypeLabel: 'النوع:',
+    allTypes: 'كل الأنواع',
+    filterStatusLabel: 'الحالة:',
+    allStatuses: 'كل الحالات',
+    statusActiveOpt: 'نشط وساري',
+    statusExpiringOpt: 'قارب على الانتهاء (≤ 3 أيام)',
+    statusExpiredOpt: 'منتهي الصلاحية',
+    sortLabel: 'ترتيب:',
+    sortExpireAsc: 'موعد الانتهاء (الأقرب أولاً)',
+    sortExpireDesc: 'موعد الانتهاء (الأبعد أولاً)',
+    sortPurchaseDesc: 'تاريخ الشراء (الأحدث أولاً)',
+    sortNameAsc: 'اسم الزبون (أ - ي)',
+    printTitle: 'طباعة الجدول',
+    exportCsvTitle: 'تصدير كملف Excel / CSV',
+    tableTitle: 'قائمة الزبائن والاشتراكات',
+    filteredCount: '{filtered} من إجمالي {total}',
+    realtimeHint: 'تحديث الحسابات والمواعيد فوري في الوقت الفعلي',
+    colCustomer: 'اسم الزبون',
+    colPlan: 'نوع الاشتراك',
+    colPurchaseDate: 'تاريخ ووقت الشراء',
+    colDuration: 'المدة',
+    colExpireDate: 'تاريخ ووقت الانتهاء',
+    colStatus: 'حالة الاشتراك / المتبقي',
+    colActions: 'الإجراءات',
+    emptyTitle: 'لا توجد اشتراكات مطابقة',
+    emptyDesc: 'لم يتم العثور على أي زبائن مسجلين بهذه المعايير، يمكنك إضافة اشتراك جديد أو تغيير خيارات البحث.',
+    emptyBtn: '+ إضافة اشتراك جديد',
+    footerNote: 'البيانات محفوظة محلياً في متصفحك، ويمكنك نقلها لأي جهاز عبر المزامنة السحابية أو الرابط أو النسخة الاحتياطية',
+    footerCopy: 'نظام إدارة اشتراكات الزبائن © 2026',
+    currency: 'دج',
+    actRenew: 'تجديد الاشتراك',
+    actEdit: 'تعديل البيانات',
+    actDelete: 'حذف الاشتراك',
+    addModalTitle: 'إضافة اشتراك جديد للزبون',
+    editModalTitle: 'تعديل بيانات اشتراك الزبون',
+    subModalSubtitle: 'سجل بيانات الزبون والمدة ليتم حساب موعد الانتهاء فوراً',
+    labelCustName: 'اسم الزبون',
+    phCustName: 'مثال: أحمد محمد',
+    labelCustPhone: 'رقم الهاتف (اختياري)',
+    phCustPhone: 'مثال: 0550123456',
+    labelSubType: 'نوع الاشتراك',
+    phSubType: 'اختر من القائمة أو اكتب نوعاً جديداً...',
+    labelPurchaseDate: 'تاريخ وتوقيت الشراء والبدء',
+    btnNow: 'اللحظة الحالية',
+    labelDuration: 'مدة الاشتراك',
+    durationHint: 'اختر مدة سريعة أو حدد يدوياً:',
+    quick1Month: '1 شهر',
+    quick3Months: '3 أشهر',
+    quick6Months: '6 أشهر',
+    quick1Year: 'سنة كاملة',
+    labelAmount: 'الرقم / المقدار:',
+    labelUnit: 'الوحدة:',
+    unitDays: 'يوم',
+    unitMonths: 'شهر (30 يوم)',
+    unitYears: 'سنة (365 يوم)',
+    unitHours: 'ساعات (تجريبي)',
+    labelExpireDate: 'تاريخ ووقت الانتهاء (محسوب تلقائياً)',
+    badgeAutoCalc: 'حساب فوري',
+    expireHint: 'يتم احتساب وقت الانتهاء تلقائياً، ويمكنك تعديله يدوياً إذا أردت وقتاً مخصصاً.',
+    labelPrice: 'السعر / المبلغ المدفوع (اختياري)',
+    phPrice: 'مثال: 1500',
+    labelPaymentStatus: 'حالة الدفع',
+    payPaid: 'مدفوع بالكامل',
+    payPartial: 'مدفوع جزئياً',
+    payUnpaid: 'غير مدفوع (مؤجل)',
+    labelNotes: 'ملاحظات إضافية أو بيانات الحساب (اختياري)',
+    phNotes: 'بريد الحساب، كلمة السر، اسم الشاشة/الملف، أو أي ملاحظة هامة...',
+    btnCancel: 'إلغاء',
+    btnSaveSub: 'حفظ الاشتراك',
+    renewModalTitle: 'تجديد اشتراك الزبون',
+    renewPlanLabel: 'نوع الاشتراك:',
+    renewCurrentExpLabel: 'تاريخ الانتهاء الحالي:',
+    renewChooseDuration: 'اختر مدة التمديد الجديدة:',
+    renewPlus1M: '+ 1 شهر',
+    renewPlus3M: '+ 3 أشهر',
+    renewPlus1Y: '+ 1 سنة',
+    renewNewExpLabel: 'تاريخ الانتهاء الجديد بعد التجديد:',
+    renewNote: 'إذا كان الاشتراك منتهياً سيبدأ التجديد من الآن، أما إن كان سارياً فسيتم التمديد فوق تاريخ الانتهاء المتبقي.',
+    btnConfirmRenew: 'تأكيد التجديد الآن',
+    syncConflictTitle: 'استيراد اشتراكات من الرابط',
+    syncConflictSubtitle: 'يوجد اشتراكات محفوظة مسبقاً على هذا الجهاز',
+    syncConflictDesc: 'الرابط الذي فتحته يحتوي على ({incoming}) اشتراك، بينما يوجد على هذا المتصفح ({local}) اشتراك محفوظ مسبقاً. اختر كيف تريد المتابعة:',
+    syncReplaceBtn: 'فتح اشتراكات الرابط (استبدال بيانات هذا الجهاز)',
+    syncMergeBtn: 'دمج القائمتين معاً بدون حذف أي اشتراك',
+    syncKeepBtn: 'الإبقاء على اشتراكات هذا الجهاز فقط',
+    cloudModalTitle: 'المزامنة التلقائية السحابية',
+    cloudModalSubtitle: 'مزامنة فورية بين الهاتف والحاسوب بنفس الرابط العادي',
+    cloudSyncNow: 'مزامنة الآن',
+    cloudDisconnect: 'فصل المزامنة',
+    tabGithub: 'GitHub Gist (موصى به)',
+    tabFirebase: 'Firebase DB',
+    githubInstructionsHtml: '<p class="font-bold text-indigo-900">خطوات الربط مرة واحدة فقط (بحسابك في GitHub):</p><ol class="list-decimal list-inside space-y-1 text-[11px] text-slate-600"><li>افتح رابط إنشاء الرمز الجاهز: <a href="https://github.com/settings/tokens/new?scopes=gist&description=SubManager+Sync" target="_blank" class="text-indigo-600 font-bold underline hover:text-indigo-800">إنشاء GitHub Token (صلاحية gist فقط)</a></li><li>اضغط <strong>Generate token</strong> في الأسفل ثم انسخ الرمز.</li><li>الصق الرمز هنا على الهاتف، ثم الصق <strong>نفس الرمز</strong> مرة واحدة على الحاسوب.</li></ol><p class="text-[11px] text-indigo-700 font-semibold pt-1">تُحفظ بياناتك في Private Gist سري لا يراه أحد غيرك، وتتزامن تلقائياً بين الجهازين!</p>',
+    toggleTokenTitle: 'إظهار / إخفاء',
+    firebaseHintHtml: 'أدخل رابط قاعدة بيانات <strong>Firebase Realtime Database</strong> الخاصة بك (ينتهي بـ <span class="font-mono" dir="ltr">.firebaseio.com</span>).',
+    firebaseUrlLabel: 'رابط قاعدة البيانات (Database URL)',
+    firebaseSecretLabel: 'رمز المصادقة / Auth Secret (اختياري)',
+    phFirebaseSecret: 'اتركه فارغاً إذا كانت القواعد مهيأة بدونه',
+    btnClose: 'إغلاق',
+    btnSaveCloudSync: 'حفظ وتفعيل المزامنة الآن',
+    cloudConnectedGh: 'متصل بحساب GitHub ({user})',
+    cloudConnectedFb: 'متصل بقاعدة بيانات Firebase',
+    cloudLastSync: 'آخر مزامنة: {time}',
+    cloudReady: 'جاهز',
+    statusExpired: 'منتهي',
+    statusExpiring: 'أوشك على الانتهاء',
+    statusActive: 'ساري ونشط',
+    endedToday: 'انتهى اليوم منذ {h} س',
+    endedYesterday: 'انتهى أمس',
+    endedDaysAgo: 'منتهي منذ {d} يوم',
+    remDaysHours: 'باقي {d} يوم و {h} س',
+    remHoursMins: 'باقي {h} ساعة و {m} د',
+    remMinsOnly: 'باقي {m} دقيقة فقط!',
+    connectingLabel: 'جاري الربط والمزامنة...',
+    toastUrlLoaded: 'تم فتح {count} اشتراك من الرابط بنجاح!',
+    toastUrlDecodeErr: 'تعذر قراءة بيانات الاشتراكات من الرابط',
+    toastSaveErr: 'خطأ في حفظ البيانات في المتصفح',
+    toastSyncReplaced: 'تم استبدال القائمة بـ {count} اشتراك من الرابط',
+    toastSyncMerged: 'تم دمج الاشتراكات بنجاح (إضافة {count} اشتراك جديد)',
+    toastSyncKept: 'تم الاحتفاظ باشتراكات هذا الجهاز',
+    toastLinkCopied: 'تم نسخ رابط المزامنة! افتحه على الحاسوب أو الهاتف لفتح نفس الاشتراكات.',
+    toastCopyFallback: 'انسخ الرابط مباشرة من شريط العنوان في المتصفح',
+    toastSyncSuccess: 'تمت المزامنة بنجاح ({count} اشتراك)',
+    toastTokenInvalid: 'رمز GitHub غير صالح أو لا يملك صلاحية gist',
+    toastCloudOffline: 'تعذر الاتصال بالسحابة، بياناتك محفوظة محلياً بأمان',
+    toastEnterToken: 'يرجى إدخال GitHub Token أولاً',
+    toastGhCreated: 'تم إنشاء مساحة المزامنة السرية لحساب {user} بنجاح!',
+    toastGhLinked: 'تم الربط ومزامنة اشتراكاتك من حساب {user} بنجاح!',
+    toastInvalidFb: 'يرجى إدخال رابط Firebase صحيح يبدأ بـ https://',
+    toastFbLinked: 'تم الربط والمزامنة مع Firebase بنجاح!',
+    toastConnectFail: 'فشل الربط! تأكد من الاتصال بالإنترنت وصحة البيانات',
+    confirmDisconnect: 'هل تريد فصل المزامنة السحابية عن هذا الجهاز؟ (ستبقى اشتراكاتك محفوظة محلياً)',
+    toastDisconnected: 'تم فصل المزامنة السحابية عن هذا الجهاز',
+    toastRequiredFields: 'يرجى ملء جميع الحقول الإلزامية المطلوبة',
+    toastUpdatedSub: 'تم تحديث اشتراك الزبون {name} بنجاح',
+    toastAddedSub: 'تمت إضافة الزبون {name} بنجاح',
+    confirmDeleteSub: 'هل أنت متأكد من رغبتك في حذف اشتراك الزبون "{name}" ({plan})؟',
+    toastDeletedSub: 'تم حذف الاشتراك بنجاح',
+    toastRenewedSub: 'تم تجديد اشتراك {name} بنجاح!',
+    toastExportBackup: 'تم تنزيل النسخة الاحتياطية بنجاح',
+    confirmImportBackup: 'تم العثور على {count} اشتراك. هل تريد استبدال البيانات الحالية بالنسخة المستوردة؟',
+    toastImportSuccess: 'تم استيراد البيانات بنجاح!',
+    toastImportInvalid: 'ملف غير صالح، يجب أن يحتوي على مصفوفة اشتراكات',
+    toastImportErr: 'حدث خطأ أثناء قراءة ملف النسخة الاحتياطية',
+    toastNoCsvData: 'لا توجد بيانات لتصديرها',
+    toastCsvSuccess: 'تم تصدير ملف Excel / CSV بنجاح',
+    csvHeaders: ['اسم الزبون', 'رقم الهاتف', 'نوع الاشتراك', 'تاريخ الشراء', 'المدة', 'تاريخ الانتهاء', 'الحالة', 'السعر', 'ملاحظات'],
+    csvFilenamePrefix: 'قائمة_اشتراكات_الزبائن'
+  },
+  en: {
+    pageTitle: 'Customer Subscriptions Manager | SubManager',
+    langSwitchBtn: 'العربية',
+    appTitle: 'Customer Subscriptions',
+    appSubtitle: 'Track subscription expiry dates and customer status accurately',
+    currentTime: 'Current Time',
+    cloudSyncIdle: 'Auto Cloud Sync',
+    cloudSyncing: 'Syncing...',
+    cloudSyncError: 'Sync Failed',
+    cloudSyncConnected: 'Connected ✓',
+    cloudSyncTitle: 'Automatic cloud sync between phone and PC',
+    copySyncLink: 'Copy Sync Link',
+    copyLinkTitle: 'Copy a link containing all your subscriptions to open on another device',
+    exportBackup: 'Export',
+    exportTitle: 'Export backup JSON',
+    importBackup: 'Import',
+    importTitle: 'Import backup JSON',
+    newSubscription: 'New Subscription',
+    statsHeading: 'Subscriptions Overview',
+    statsHint: 'Click any card to filter immediately',
+    statTotalLabel: 'Total Subscriptions',
+    statTotalSub: 'All recorded customers',
+    statActiveLabel: 'Active',
+    statActiveSub: 'Valid & active subscriptions',
+    statExpiringLabel: 'Expiring Soon (≤ 3 days)',
+    statExpiringSub: 'Needs follow-up & renewal soon',
+    statExpiredLabel: 'Expired',
+    statExpiredSub: 'Subscriptions needing renewal',
+    plansLabel: 'Plans:',
+    allPlansCount: 'All Plans ({count})',
+    searchPlaceholder: 'Search by customer name, phone, plan type, or notes...',
+    filterTypeLabel: 'Plan:',
+    allTypes: 'All Plans',
+    filterStatusLabel: 'Status:',
+    allStatuses: 'All Statuses',
+    statusActiveOpt: 'Active',
+    statusExpiringOpt: 'Expiring Soon (≤ 3 days)',
+    statusExpiredOpt: 'Expired',
+    sortLabel: 'Sort:',
+    sortExpireAsc: 'Expiry Date (Soonest first)',
+    sortExpireDesc: 'Expiry Date (Latest first)',
+    sortPurchaseDesc: 'Purchase Date (Newest first)',
+    sortNameAsc: 'Customer Name (A - Z)',
+    printTitle: 'Print table',
+    exportCsvTitle: 'Export to Excel / CSV',
+    tableTitle: 'Customers & Subscriptions',
+    filteredCount: '{filtered} of {total} total',
+    realtimeHint: 'Real-time expiry & countdown updates',
+    colCustomer: 'Customer',
+    colPlan: 'Plan',
+    colPurchaseDate: 'Purchase Date',
+    colDuration: 'Duration',
+    colExpireDate: 'Expiry Date',
+    colStatus: 'Status / Remaining',
+    colActions: 'Actions',
+    emptyTitle: 'No matching subscriptions',
+    emptyDesc: 'No customers matched these filters. Try adding a new subscription or clearing your search.',
+    emptyBtn: '+ Add New Subscription',
+    footerNote: 'Data is saved locally in your browser and can sync across devices via Cloud Sync, link, or backup file.',
+    footerCopy: 'Customer Subscriptions Manager © 2026',
+    currency: 'DZD',
+    actRenew: 'Renew Subscription',
+    actEdit: 'Edit Details',
+    actDelete: 'Delete Subscription',
+    addModalTitle: 'Add New Customer Subscription',
+    editModalTitle: 'Edit Customer Subscription',
+    subModalSubtitle: 'Enter customer details and duration to auto-calculate the expiry date',
+    labelCustName: 'Customer Name',
+    phCustName: 'e.g. Ahmed Mohamed',
+    labelCustPhone: 'Phone Number (optional)',
+    phCustPhone: 'e.g. 0550123456',
+    labelSubType: 'Subscription Plan',
+    phSubType: 'Choose from list or type a custom plan...',
+    labelPurchaseDate: 'Purchase & Start Date/Time',
+    btnNow: 'Right Now',
+    labelDuration: 'Duration',
+    durationHint: 'Choose a preset or enter manually:',
+    quick1Month: '1 Month',
+    quick3Months: '3 Months',
+    quick6Months: '6 Months',
+    quick1Year: '1 Year',
+    labelAmount: 'Amount:',
+    labelUnit: 'Unit:',
+    unitDays: 'Day(s)',
+    unitMonths: 'Month(s) (30d)',
+    unitYears: 'Year(s) (365d)',
+    unitHours: 'Hour(s) (Trial)',
+    labelExpireDate: 'Expiration Date & Time (Auto-calculated)',
+    badgeAutoCalc: 'Instant',
+    expireHint: 'Calculated automatically, and you can also adjust it manually if needed.',
+    labelPrice: 'Price / Paid Amount (optional)',
+    phPrice: 'e.g. 1500',
+    labelPaymentStatus: 'Payment Status',
+    payPaid: 'Fully Paid',
+    payPartial: 'Partially Paid',
+    payUnpaid: 'Unpaid (Pending)',
+    labelNotes: 'Extra Notes or Account Info (optional)',
+    phNotes: 'Account email, password, profile/screen name, or important notes...',
+    btnCancel: 'Cancel',
+    btnSaveSub: 'Save Subscription',
+    renewModalTitle: 'Renew Customer Subscription',
+    renewPlanLabel: 'Plan:',
+    renewCurrentExpLabel: 'Current Expiry:',
+    renewChooseDuration: 'Select extension duration:',
+    renewPlus1M: '+ 1 Month',
+    renewPlus3M: '+ 3 Months',
+    renewPlus1Y: '+ 1 Year',
+    renewNewExpLabel: 'New Expiry Date After Renewal:',
+    renewNote: 'If expired, renewal starts from now; if still active, time is added on top of the remaining duration.',
+    btnConfirmRenew: 'Confirm Renewal',
+    syncConflictTitle: 'Import Subscriptions from Link',
+    syncConflictSubtitle: 'Existing saved subscriptions found on this device',
+    syncConflictDesc: 'This link contains ({incoming}) subscriptions, while this browser already has ({local}) saved subscriptions. How would you like to proceed?',
+    syncReplaceBtn: 'Load link subscriptions (replace this device)',
+    syncMergeBtn: 'Merge both lists without losing any data',
+    syncKeepBtn: 'Keep only this device data',
+    cloudModalTitle: 'Automatic Cloud Sync',
+    cloudModalSubtitle: 'Real-time sync between phone & PC using the same plain URL',
+    cloudSyncNow: 'Sync Now',
+    cloudDisconnect: 'Disconnect',
+    tabGithub: 'GitHub Gist (Recommended)',
+    tabFirebase: 'Firebase DB',
+    githubInstructionsHtml: '<p class="font-bold text-indigo-900">One-time setup (with your GitHub account):</p><ol class="list-decimal list-inside space-y-1 text-[11px] text-slate-600"><li>Open the pre-configured token link: <a href="https://github.com/settings/tokens/new?scopes=gist&description=SubManager+Sync" target="_blank" class="text-indigo-600 font-bold underline hover:text-indigo-800">Create GitHub Token (gist scope only)</a></li><li>Click <strong>Generate token</strong> at the bottom and copy it.</li><li>Paste the token here on your phone, then paste the <strong>same token</strong> once on your PC.</li></ol><p class="text-[11px] text-indigo-700 font-semibold pt-1">Your data is saved in a Private Gist visible only to you and syncs automatically!</p>',
+    toggleTokenTitle: 'Show / Hide',
+    firebaseHintHtml: 'Enter your <strong>Firebase Realtime Database</strong> URL (ends with <span class="font-mono" dir="ltr">.firebaseio.com</span>).',
+    firebaseUrlLabel: 'Database URL',
+    firebaseSecretLabel: 'Auth Secret (optional)',
+    phFirebaseSecret: 'Leave blank if database rules do not require a secret',
+    btnClose: 'Close',
+    btnSaveCloudSync: 'Save & Enable Sync',
+    cloudConnectedGh: 'Connected to GitHub ({user})',
+    cloudConnectedFb: 'Connected to Firebase DB',
+    cloudLastSync: 'Last sync: {time}',
+    cloudReady: 'Ready',
+    statusExpired: 'Expired',
+    statusExpiring: 'Expiring Soon',
+    statusActive: 'Active',
+    endedToday: 'Ended today ({h}h ago)',
+    endedYesterday: 'Ended yesterday',
+    endedDaysAgo: 'Expired {d}d ago',
+    remDaysHours: '{d}d {h}h left',
+    remHoursMins: '{h}h {m}m left',
+    remMinsOnly: '{m}m left!',
+    connectingLabel: 'Connecting & syncing...',
+    toastUrlLoaded: 'Loaded {count} subscriptions from link!',
+    toastUrlDecodeErr: 'Could not read subscriptions from link',
+    toastSaveErr: 'Error saving data in browser',
+    toastSyncReplaced: 'Replaced list with {count} subscriptions from link',
+    toastSyncMerged: 'Merged subscriptions successfully ({count} new added)',
+    toastSyncKept: 'Kept existing data on this device',
+    toastLinkCopied: 'Sync link copied! Open it on your PC or phone to load the same subscriptions.',
+    toastCopyFallback: 'Copy the URL directly from your browser address bar',
+    toastSyncSuccess: 'Synced successfully ({count} subscriptions)',
+    toastTokenInvalid: 'Invalid GitHub token or missing gist scope',
+    toastCloudOffline: 'Cloud unreachable; data is safely saved locally',
+    toastEnterToken: 'Please enter a GitHub Token first',
+    toastGhCreated: 'Created private sync Gist for {user}!',
+    toastGhLinked: 'Connected and synced subscriptions from {user}!',
+    toastInvalidFb: 'Please enter a valid Firebase URL starting with https://',
+    toastFbLinked: 'Connected and synced with Firebase!',
+    toastConnectFail: 'Connection failed! Check internet and credentials',
+    confirmDisconnect: 'Disconnect cloud sync from this device? (Your local subscriptions will remain saved)',
+    toastDisconnected: 'Cloud sync disconnected from this device',
+    toastRequiredFields: 'Please fill in all required fields',
+    toastUpdatedSub: 'Updated {name}\'s subscription',
+    toastAddedSub: 'Added customer {name} successfully',
+    confirmDeleteSub: 'Are you sure you want to delete "{name}" ({plan})?',
+    toastDeletedSub: 'Subscription deleted',
+    toastRenewedSub: 'Renewed {name}\'s subscription!',
+    toastExportBackup: 'Backup downloaded successfully',
+    confirmImportBackup: 'Found {count} subscriptions. Replace current data with the imported backup?',
+    toastImportSuccess: 'Data imported successfully!',
+    toastImportInvalid: 'Invalid file; must contain a subscriptions array',
+    toastImportErr: 'Error reading backup file',
+    toastNoCsvData: 'No data to export',
+    toastCsvSuccess: 'Exported Excel / CSV file successfully',
+    csvHeaders: ['Customer Name', 'Phone', 'Plan', 'Purchase Date', 'Duration', 'Expiry Date', 'Status', 'Price', 'Notes'],
+    csvFilenamePrefix: 'customer_subscriptions'
+  }
+};
+
+function t(key, params = {}) {
+  const dict = I18N[currentLang] || I18N.ar;
+  let str = dict[key] !== undefined ? dict[key] : (I18N.ar[key] || key);
+  if (typeof str !== 'string') return str;
+  Object.keys(params).forEach(k => {
+    str = str.replace(new RegExp(`\\{${k}\\}`, 'g'), params[k]);
+  });
+  return str;
+}
+
+function getDateLocale() {
+  return currentLang === 'en' ? 'en-US' : 'ar-EG';
+}
+
+function applyLanguage(lang) {
+  currentLang = lang === 'en' ? 'en' : 'ar';
+  localStorage.setItem(LANG_KEY, currentLang);
+
+  document.documentElement.lang = currentLang;
+  document.documentElement.dir = currentLang === 'ar' ? 'rtl' : 'ltr';
+  document.title = t('pageTitle');
+
+  const langBtnText = document.getElementById('langToggleText');
+  if (langBtnText) langBtnText.textContent = t('langSwitchBtn');
+
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = t(key);
+  });
+
+  document.querySelectorAll('[data-i18n-html]').forEach(el => {
+    const key = el.getAttribute('data-i18n-html');
+    if (key) el.innerHTML = t(key);
+  });
+
+  document.querySelectorAll('[data-i18n-placeholder]').forEach(el => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    if (key) el.setAttribute('placeholder', t(key));
+  });
+
+  document.querySelectorAll('[data-i18n-title]').forEach(el => {
+    const key = el.getAttribute('data-i18n-title');
+    if (key) el.setAttribute('title', t(key));
+  });
+
+  updateCloudSyncUI();
+  updateLiveClock();
+  populatePlanFilterDropdown();
+  renderApp();
+
+  if (currentRenewSub) {
+    const currExp = new Date(currentRenewSub.expireDate);
+    const locale = getDateLocale();
+    document.getElementById('renewCurrentExpire').textContent =
+      currExp.toLocaleDateString(locale) + ' ' + currExp.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+    calculateRenewPreview();
+  }
+}
+
+function toggleLanguage() {
+  applyLanguage(currentLang === 'ar' ? 'en' : 'ar');
+}
 
 // الاشتراكات الافتراضية التجريبية
 const DEFAULT_SAMPLE_DATA = () => {
@@ -93,6 +520,7 @@ const DEFAULT_SAMPLE_DATA = () => {
 // ========================================================
 document.addEventListener('DOMContentLoaded', async () => {
   initEventListeners();
+  applyLanguage(currentLang);
   await loadSubscriptions();
   updateCloudSyncUI();
   updateLiveClock();
@@ -240,7 +668,7 @@ async function checkAndApplyUrlData(hasExistingUserData) {
     if (!hasExistingUserData) {
       subscriptions = urlSubs;
       saveSubscriptions(true);
-      showToast(`تم فتح ${urlSubs.length} اشتراك من الرابط بنجاح!`, 'success');
+      showToast(t('toastUrlLoaded', { count: urlSubs.length }), 'success');
       return;
     }
 
@@ -252,12 +680,12 @@ async function checkAndApplyUrlData(hasExistingUserData) {
     pendingUrlSubscriptions = urlSubs;
     const desc = document.getElementById('syncConflictDesc');
     if (desc) {
-      desc.textContent = `الرابط يحتوي على (${urlSubs.length}) اشتراك، بينما يوجد على هذا المتصفح (${subscriptions.length}) اشتراك محفوظ مسبقاً. اختر كيف تريد المتابعة:`;
+      desc.textContent = t('syncConflictDesc', { incoming: urlSubs.length, local: subscriptions.length });
     }
     openSyncConflictModal();
   } catch (e) {
     console.error('Error decoding URL subscriptions:', e);
-    showToast('تعذر قراءة بيانات الاشتراكات من الرابط', 'error');
+    showToast(t('toastUrlDecodeErr'), 'error');
     await syncUrlHash();
   }
 }
@@ -319,7 +747,7 @@ function saveSubscriptions(isUserModified = true, options = {}) {
       }, 250);
     }
   } catch (e) {
-    showToast('خطأ في حفظ البيانات في المتصفح', 'error');
+    showToast(t('toastSaveErr'), 'error');
   }
 }
 
@@ -355,7 +783,7 @@ function resolveSyncConflict(action) {
   if (action === 'replace' && Array.isArray(pendingUrlSubscriptions)) {
     applyReplacedSubscriptions(pendingUrlSubscriptions);
     saveSubscriptions(true);
-    showToast(`تم استبدال القائمة بـ ${subscriptions.length} اشتراك من الرابط`, 'success');
+    showToast(t('toastSyncReplaced', { count: subscriptions.length }), 'success');
   } else if (action === 'merge' && Array.isArray(pendingUrlSubscriptions)) {
     const mapById = new Map(subscriptions.map(item => [item.id, item]));
     let added = 0;
@@ -375,10 +803,10 @@ function resolveSyncConflict(action) {
     });
     subscriptions = Array.from(mapById.values());
     saveSubscriptions(true);
-    showToast(`تم دمج الاشتراكات بنجاح (إضافة ${added} اشتراك جديد)`, 'success');
+    showToast(t('toastSyncMerged', { count: added }), 'success');
   } else {
     syncUrlHash();
-    showToast('تم الاحتفاظ باشتراكات هذا الجهاز', 'info');
+    showToast(t('toastSyncKept'), 'info');
   }
 
   pendingUrlSubscriptions = null;
@@ -395,7 +823,7 @@ async function copySyncLink() {
   }
   try {
     await navigator.clipboard.writeText(url);
-    showToast('تم نسخ رابط المزامنة! افتحه على الحاسوب أو الهاتف لفتح نفس الاشتراكات.', 'success');
+    showToast(t('toastLinkCopied'), 'success');
   } catch {
     const tempInput = document.createElement('textarea');
     tempInput.value = url;
@@ -405,9 +833,9 @@ async function copySyncLink() {
     tempInput.select();
     try {
       document.execCommand('copy');
-      showToast('تم نسخ رابط المزامنة! افتحه على الحاسوب أو الهاتف لفتح نفس الاشتراكات.', 'success');
+      showToast(t('toastLinkCopied'), 'success');
     } catch {
-      showToast('انسخ الرابط مباشرة من شريط العنوان في المتصفح', 'info');
+      showToast(t('toastCopyFallback'), 'info');
     }
     tempInput.remove();
   }
@@ -448,7 +876,7 @@ function updateCloudSyncUI(syncState = 'idle') {
 
   if (!cfg) {
     dot.className = 'w-2 h-2 rounded-full bg-slate-400';
-    btnText.textContent = 'المزامنة التلقائية';
+    btnText.textContent = t('cloudSyncIdle');
     btn.className = 'px-3 py-2 text-xs font-bold text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl transition shadow-sm flex items-center gap-1.5';
     if (banner) banner.classList.add('hidden');
     return;
@@ -456,13 +884,13 @@ function updateCloudSyncUI(syncState = 'idle') {
 
   if (syncState === 'syncing') {
     dot.className = 'w-2 h-2 rounded-full bg-amber-500 animate-ping';
-    btnText.textContent = 'جاري المزامنة...';
+    btnText.textContent = t('cloudSyncing');
   } else if (syncState === 'error') {
     dot.className = 'w-2 h-2 rounded-full bg-rose-500';
-    btnText.textContent = 'تعذر المزامنة';
+    btnText.textContent = t('cloudSyncError');
   } else {
     dot.className = 'w-2 h-2 rounded-full bg-emerald-500';
-    btnText.textContent = 'متصل ✓';
+    btnText.textContent = t('cloudSyncConnected');
   }
 
   btn.className = 'px-3 py-2 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition shadow-sm flex items-center gap-1.5';
@@ -471,15 +899,17 @@ function updateCloudSyncUI(syncState = 'idle') {
     banner.classList.remove('hidden');
     if (connectedLabel) {
       connectedLabel.textContent = cfg.provider === 'github'
-        ? `متصل بحساب GitHub (${cfg.username || 'Private Gist'})`
-        : 'متصل بقاعدة بيانات Firebase';
+        ? t('cloudConnectedGh', { user: cfg.username || 'Private Gist' })
+        : t('cloudConnectedFb');
     }
     if (lastSyncLabel) {
       if (cfg.lastSyncedAt) {
         const d = new Date(cfg.lastSyncedAt);
-        lastSyncLabel.textContent = 'آخر مزامنة: ' + d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        lastSyncLabel.textContent = t('cloudLastSync', {
+          time: d.toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+        });
       } else {
-        lastSyncLabel.textContent = 'جاهز';
+        lastSyncLabel.textContent = t('cloudReady');
       }
     }
   }
@@ -755,16 +1185,16 @@ async function syncWithCloud(showFeedback = false) {
     }
 
     if (showFeedback) {
-      showToast(`تمت المزامنة بنجاح (${subscriptions.length} اشتراك)`, 'success');
+      showToast(t('toastSyncSuccess', { count: subscriptions.length }), 'success');
     }
   } catch (e) {
     console.error('Cloud sync error:', e);
     updateCloudSyncUI('error');
     if (showFeedback) {
       if (e.status === 401 || e.status === 403) {
-        showToast('رمز GitHub غير صالح أو لا يملك صلاحية gist', 'error');
+        showToast(t('toastTokenInvalid'), 'error');
       } else {
-        showToast('تعذر الاتصال بالسحابة، بياناتك محفوظة محلياً بأمان', 'error');
+        showToast(t('toastCloudOffline'), 'error');
       }
     }
   } finally {
@@ -776,13 +1206,13 @@ async function saveAndConnectCloudSync() {
   const btn = document.getElementById('btnSaveCloudSync');
   const origHtml = btn.innerHTML;
   btn.disabled = true;
-  btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>جاري الربط والمزامنة...</span>';
+  btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i><span>${escapeHtml(t('connectingLabel'))}</span>`;
 
   try {
     if (activeCloudProviderTab === 'github') {
       const token = document.getElementById('cloudGithubToken').value.trim();
       if (!token) {
-        showToast('يرجى إدخال GitHub Token أولاً', 'error');
+        showToast(t('toastEnterToken'), 'error');
         return;
       }
       const { gistId, username, isNew } = await findOrCreateSyncGist(token);
@@ -796,8 +1226,8 @@ async function saveAndConnectCloudSync() {
       await syncWithCloud(false);
       showToast(
         isNew
-          ? `تم إنشاء مساحة المزامنة السرية لحساب ${username} بنجاح!`
-          : `تم الربط ومزامنة اشتراكاتك من حساب ${username} بنجاح!`,
+          ? t('toastGhCreated', { user: username })
+          : t('toastGhLinked', { user: username }),
         'success'
       );
       closeCloudSyncModal();
@@ -805,7 +1235,7 @@ async function saveAndConnectCloudSync() {
       const firebaseUrl = document.getElementById('cloudFirebaseUrl').value.trim().replace(/\/+$/, '');
       const firebaseSecret = document.getElementById('cloudFirebaseSecret').value.trim();
       if (!firebaseUrl || !firebaseUrl.startsWith('https://')) {
-        showToast('يرجى إدخال رابط Firebase صحيح يبدأ بـ https://', 'error');
+        showToast(t('toastInvalidFb'), 'error');
         return;
       }
       saveCloudConfig({
@@ -815,15 +1245,15 @@ async function saveAndConnectCloudSync() {
         lastSyncedAt: null
       });
       await syncWithCloud(false);
-      showToast('تم الربط والمزامنة مع Firebase بنجاح!', 'success');
+      showToast(t('toastFbLinked'), 'success');
       closeCloudSyncModal();
     }
   } catch (e) {
     console.error('Connect cloud error:', e);
     if (e.status === 401 || e.status === 403) {
-      showToast('الرمز غير صحيح أو ينقصه صلاحية gist', 'error');
+      showToast(t('toastTokenInvalid'), 'error');
     } else {
-      showToast('فشل الربط! تأكد من الاتصال بالإنترنت وصحة البيانات', 'error');
+      showToast(t('toastConnectFail'), 'error');
     }
   } finally {
     btn.disabled = false;
@@ -832,17 +1262,23 @@ async function saveAndConnectCloudSync() {
 }
 
 function disconnectCloudSync() {
-  if (!confirm('هل تريد فصل المزامنة السحابية عن هذا الجهاز؟ (ستبقى اشتراكاتك محفوظة محلياً)')) return;
+  if (!confirm(t('confirmDisconnect'))) return;
   localStorage.removeItem(CLOUD_CONFIG_KEY);
   localStorage.removeItem(CLOUD_PENDING_KEY);
   updateCloudSyncUI();
   syncUrlHash();
   closeCloudSyncModal();
-  showToast('تم فصل المزامنة السحابية عن هذا الجهاز', 'info');
+  showToast(t('toastDisconnected'), 'info');
 }
 
 // تهيئة جميع مستمعي الأحداث
 function initEventListeners() {
+  // زر تبديل اللغة (عربي / إنجليزي)
+  const btnToggleLang = document.getElementById('btnToggleLang');
+  if (btnToggleLang) {
+    btnToggleLang.addEventListener('click', toggleLanguage);
+  }
+
   // زر المزامنة السحابية التلقائية
   const btnCloudSync = document.getElementById('btnCloudSync');
   if (btnCloudSync) {
@@ -1010,16 +1446,16 @@ function getSubscriptionStatusInfo(expireDateStr) {
 
     let timeAgo = '';
     if (passedDays === 0) {
-      timeAgo = `انتهى اليوم منذ ${passedHours} س`;
+      timeAgo = t('endedToday', { h: passedHours });
     } else if (passedDays === 1) {
-      timeAgo = `انتهى أمس`;
+      timeAgo = t('endedYesterday');
     } else {
-      timeAgo = `منتهي منذ ${passedDays} يوم`;
+      timeAgo = t('endedDaysAgo', { d: passedDays });
     }
 
     return {
       status: 'expired',
-      label: 'منتهي',
+      label: t('statusExpired'),
       timeText: timeAgo,
       badgeClass: 'badge-expired',
       icon: 'fa-solid fa-circle-xmark',
@@ -1034,18 +1470,18 @@ function getSubscriptionStatusInfo(expireDateStr) {
 
   let timeText = '';
   if (remainingDays > 0) {
-    timeText = `باقي ${remainingDays} يوم و ${remainingHours} س`;
+    timeText = t('remDaysHours', { d: remainingDays, h: remainingHours });
   } else if (remainingHours > 0) {
-    timeText = `باقي ${remainingHours} ساعة و ${remainingMinutes} د`;
+    timeText = t('remHoursMins', { h: remainingHours, m: remainingMinutes });
   } else {
-    timeText = `باقي ${remainingMinutes} دقيقة فقط!`;
+    timeText = t('remMinsOnly', { m: remainingMinutes });
   }
 
   // إذا كان متبقي 3 أيام أو أقل (72 ساعة)
   if (diffMs <= 3 * 24 * 60 * 60 * 1000) {
     return {
       status: 'expiring_soon',
-      label: 'أوشك على الانتهاء',
+      label: t('statusExpiring'),
       timeText: timeText,
       badgeClass: 'badge-expiring',
       icon: 'fa-solid fa-hourglass-half',
@@ -1056,7 +1492,7 @@ function getSubscriptionStatusInfo(expireDateStr) {
   // نشط وساري
   return {
     status: 'active',
-    label: 'ساري ونشط',
+    label: t('statusActive'),
     timeText: timeText,
     badgeClass: 'badge-active',
     icon: 'fa-solid fa-circle-check',
@@ -1117,7 +1553,7 @@ function populatePlanFilterDropdown() {
   
   const uniquePlans = [...new Set(subscriptions.map(s => s.subType.trim()).filter(Boolean))];
   
-  planSelect.innerHTML = '<option value="all">كل الأنواع</option>';
+  planSelect.innerHTML = `<option value="all">${escapeHtml(t('allTypes'))}</option>`;
   uniquePlans.forEach(plan => {
     const opt = document.createElement('option');
     opt.value = plan;
@@ -1143,7 +1579,7 @@ function renderQuickPlanPills() {
         ? 'bg-purple-600 text-white shadow-sm shadow-purple-200'
         : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
     }">
-      كل الباقات (${subscriptions.length})
+      ${escapeHtml(t('allPlansCount', { count: subscriptions.length }))}
     </button>
   `;
 
@@ -1217,12 +1653,12 @@ function renderSubscriptionsTable() {
     } else if (currentFilter.sortBy === 'purchase_desc') {
       return new Date(b.purchaseDate) - new Date(a.purchaseDate);
     } else if (currentFilter.sortBy === 'name_asc') {
-      return a.customerName.localeCompare(b.customerName, 'ar');
+      return a.customerName.localeCompare(b.customerName, currentLang === 'en' ? 'en' : 'ar');
     }
     return 0;
   });
 
-  filteredBadge.textContent = `${filtered.length} من إجمالي ${subscriptions.length}`;
+  filteredBadge.textContent = t('filteredCount', { filtered: filtered.length, total: subscriptions.length });
 
   if (filtered.length === 0) {
     tbody.innerHTML = '';
@@ -1234,27 +1670,29 @@ function renderSubscriptionsTable() {
   emptyState.classList.add('hidden');
   emptyState.classList.remove('flex');
 
+  const locale = getDateLocale();
+
   // بناء أسطر الجدول
   tbody.innerHTML = filtered.map((sub, index) => {
     const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
     
-    // تنسيق التواريخ للعرض العربي
+    // تنسيق التواريخ حسب اللغة المختارة
     const pDate = new Date(sub.purchaseDate);
-    const formattedPurchase = pDate.toLocaleDateString('ar-EG', {
+    const formattedPurchase = pDate.toLocaleDateString(locale, {
       year: 'numeric',
       month: 'short',
       day: 'numeric'
-    }) + ' ' + pDate.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    }) + ' ' + pDate.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 
     const eDate = new Date(sub.expireDate);
-    const formattedExpire = eDate.toLocaleDateString('ar-EG', {
+    const formattedExpire = eDate.toLocaleDateString(locale, {
       year: 'numeric',
       month: 'short',
       day: 'numeric'
-    }) + ' ' + eDate.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    }) + ' ' + eDate.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
 
     // وصف المدة
-    const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
+    const durationLabel = getDurationLabel(sub.durationValue, sub.durationUnit);
 
     return `
       <tr class="hover:bg-slate-50/80 transition duration-150 group">
@@ -1290,7 +1728,7 @@ function renderSubscriptionsTable() {
             <i class="fa-solid fa-circle-dot text-[7px] text-purple-500"></i>
             ${escapeHtml(sub.subType)}
           </span>
-          ${sub.price ? `<span class="block text-[11px] text-slate-500 mt-1 font-semibold">${sub.price} دج</span>` : ''}
+          ${sub.price ? `<span class="block text-[11px] text-slate-500 mt-1 font-semibold">${sub.price} ${escapeHtml(t('currency'))}</span>` : ''}
         </td>
 
         <!-- تاريخ الشراء -->
@@ -1327,17 +1765,17 @@ function renderSubscriptionsTable() {
         <td class="py-3.5 px-4 text-center action-col">
           <div class="flex items-center justify-center gap-1.5">
             <!-- تجديد -->
-            <button onclick="openRenewModal('${sub.id}')" title="تجديد الاشتراك" class="action-btn w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
+            <button onclick="openRenewModal('${sub.id}')" title="${escapeHtml(t('actRenew'))}" class="action-btn w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 hover:bg-emerald-600 hover:text-white transition flex items-center justify-center">
               <i class="fa-solid fa-arrows-rotate text-xs"></i>
             </button>
 
             <!-- تعديل -->
-            <button onclick="openSubscriptionModal('${sub.id}')" title="تعديل البيانات" class="action-btn w-8 h-8 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white transition flex items-center justify-center">
+            <button onclick="openSubscriptionModal('${sub.id}')" title="${escapeHtml(t('actEdit'))}" class="action-btn w-8 h-8 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white transition flex items-center justify-center">
               <i class="fa-regular fa-pen-to-square text-xs"></i>
             </button>
 
             <!-- حذف -->
-            <button onclick="deleteSubscription('${sub.id}')" title="حذف الاشتراك" class="action-btn w-8 h-8 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white transition flex items-center justify-center">
+            <button onclick="deleteSubscription('${sub.id}')" title="${escapeHtml(t('actDelete'))}" class="action-btn w-8 h-8 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white transition flex items-center justify-center">
               <i class="fa-regular fa-trash-can text-xs"></i>
             </button>
           </div>
@@ -1347,8 +1785,15 @@ function renderSubscriptionsTable() {
   }).join('');
 }
 
-function getDurationArabicLabel(val, unit) {
+function getDurationLabel(val, unit) {
   val = parseInt(val, 10);
+  if (currentLang === 'en') {
+    if (unit === 'hours') return val === 1 ? '1 hour' : `${val} hours`;
+    if (unit === 'days') return val === 1 ? '1 day' : `${val} days`;
+    if (unit === 'months') return val === 1 ? '1 month' : `${val} months`;
+    if (unit === 'years') return val === 1 ? '1 year' : `${val} years`;
+    return `${val} ${unit}`;
+  }
   if (unit === 'hours') return `${val} ساعة`;
   if (unit === 'days') return `${val} يوم`;
   if (unit === 'months') {
@@ -1386,7 +1831,7 @@ function openSubscriptionModal(editId = null) {
     const sub = subscriptions.find(s => s.id === editId);
     if (!sub) return;
 
-    title.textContent = 'تعديل بيانات اشتراك الزبون';
+    title.textContent = t('editModalTitle');
     icon.className = 'fa-solid fa-user-pen';
     document.getElementById('editSubscriptionId').value = sub.id;
     document.getElementById('custName').value = sub.customerName;
@@ -1400,7 +1845,7 @@ function openSubscriptionModal(editId = null) {
     document.getElementById('paymentStatus').value = sub.paymentStatus || 'paid';
     document.getElementById('subNotes').value = sub.notes || '';
   } else {
-    title.textContent = 'إضافة اشتراك جديد للزبون';
+    title.textContent = t('addModalTitle');
     icon.className = 'fa-solid fa-user-plus';
     document.getElementById('editSubscriptionId').value = '';
     
@@ -1439,7 +1884,7 @@ function handleFormSubmit(e) {
   const notes = document.getElementById('subNotes').value.trim();
 
   if (!customerName || !subType || !purchaseDate || !expireDate) {
-    showToast('يرجى ملء جميع الحقول الإلزامية المطلوبة', 'error');
+    showToast(t('toastRequiredFields'), 'error');
     return;
   }
 
@@ -1461,7 +1906,7 @@ function handleFormSubmit(e) {
         notes,
         updatedAt: new Date().toISOString()
       };
-      showToast(`تم تحديث اشتراك الزبون ${customerName} بنجاح`, 'success');
+      showToast(t('toastUpdatedSub', { name: customerName }), 'success');
     }
   } else {
     // إضافة اشتراك جديد
@@ -1480,7 +1925,7 @@ function handleFormSubmit(e) {
       createdAt: new Date().toISOString()
     };
     subscriptions.unshift(newSubscription);
-    showToast(`تمت إضافة الزبون ${customerName} بنجاح`, 'success');
+    showToast(t('toastAddedSub', { name: customerName }), 'success');
   }
 
   saveSubscriptions();
@@ -1494,13 +1939,13 @@ function deleteSubscription(id) {
   const sub = subscriptions.find(s => s.id === id);
   if (!sub) return;
 
-  if (confirm(`هل أنت متأكد من رغبتك في حذف اشتراك الزبون "${sub.customerName}" (${sub.subType})؟`)) {
+  if (confirm(t('confirmDeleteSub', { name: sub.customerName, plan: sub.subType }))) {
     deletedIds[id] = Date.now();
     subscriptions = subscriptions.filter(s => s.id !== id);
     saveSubscriptions(true);
     populatePlanFilterDropdown();
     renderApp();
-    showToast('تم حذف الاشتراك بنجاح', 'info');
+    showToast(t('toastDeletedSub'), 'info');
   }
 }
 
@@ -1521,7 +1966,8 @@ function openRenewModal(id) {
   document.getElementById('renewPlanName').textContent = sub.subType;
   
   const currExp = new Date(sub.expireDate);
-  document.getElementById('renewCurrentExpire').textContent = currExp.toLocaleDateString('ar-EG') + ' ' + currExp.toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'});
+  const locale = getDateLocale();
+  document.getElementById('renewCurrentExpire').textContent = currExp.toLocaleDateString(locale) + ' ' + currExp.toLocaleTimeString(locale, {hour:'2-digit', minute:'2-digit'});
 
   // افتراضياً تجديد لنفس المدة السابقة أو شهر
   renewValue = sub.durationValue || 1;
@@ -1548,9 +1994,10 @@ function calculateRenewPreview() {
   // أما إذا كان لا يزال سارياً نمدد فوق موعد الانتهاء المتبقي
   const baseDate = currentExpiry > now ? currentExpiry : now;
   const newExpiry = calculateExpiryDate(baseDate, renewValue, renewUnit);
+  const locale = getDateLocale();
 
   document.getElementById('renewNewExpirePreview').textContent = 
-    newExpiry.toLocaleDateString('ar-EG') + ' ' + newExpiry.toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'});
+    newExpiry.toLocaleDateString(locale) + ' ' + newExpiry.toLocaleTimeString(locale, {hour:'2-digit', minute:'2-digit'});
 }
 
 function confirmRenewSubscription() {
@@ -1568,7 +2015,7 @@ function confirmRenewSubscription() {
   saveSubscriptions();
   renderApp();
   closeRenewModal();
-  showToast(`تم تجديد اشتراك ${currentRenewSub.customerName} بنجاح!`, 'success');
+  showToast(t('toastRenewedSub', { name: currentRenewSub.customerName }), 'success');
 }
 
 function closeRenewModal() {
@@ -1589,7 +2036,7 @@ function exportBackupJSON() {
   document.body.appendChild(downloadAnchor);
   downloadAnchor.click();
   downloadAnchor.remove();
-  showToast('تم تنزيل النسخة الاحتياطية بنجاح', 'success');
+  showToast(t('toastExportBackup'), 'success');
 }
 
 function handleImportBackup(e) {
@@ -1601,18 +2048,18 @@ function handleImportBackup(e) {
     try {
       const imported = JSON.parse(evt.target.result);
       if (Array.isArray(imported)) {
-        if (confirm(`تم العثور على ${imported.length} اشتراك. هل تريد استبدال البيانات الحالية بالنسخة المستوردة؟`)) {
+        if (confirm(t('confirmImportBackup', { count: imported.length }))) {
           applyReplacedSubscriptions(imported);
           saveSubscriptions(true);
           populatePlanFilterDropdown();
           renderApp();
-          showToast('تم استيراد البيانات بنجاح!', 'success');
+          showToast(t('toastImportSuccess'), 'success');
         }
       } else {
-        showToast('ملف غير صالح، يجب أن يحتوي على مصفوفة اشتراكات', 'error');
+        showToast(t('toastImportInvalid'), 'error');
       }
     } catch (err) {
-      showToast('حدث خطأ أثناء قراءة ملف النسخة الاحتياطية', 'error');
+      showToast(t('toastImportErr'), 'error');
     }
   };
   reader.readAsText(file);
@@ -1621,15 +2068,15 @@ function handleImportBackup(e) {
 
 function exportToCSV() {
   if (subscriptions.length === 0) {
-    showToast('لا توجد بيانات لتصديرها', 'error');
+    showToast(t('toastNoCsvData'), 'error');
     return;
   }
 
-  const headers = ['اسم الزبون', 'رقم الهاتف', 'نوع الاشتراك', 'تاريخ الشراء', 'المدة', 'تاريخ الانتهاء', 'الحالة', 'السعر', 'ملاحظات'];
+  const headers = t('csvHeaders');
   
   const rows = subscriptions.map(sub => {
     const statusInfo = getSubscriptionStatusInfo(sub.expireDate);
-    const durationLabel = getDurationArabicLabel(sub.durationValue, sub.durationUnit);
+    const durationLabel = getDurationLabel(sub.durationValue, sub.durationUnit);
 
     return [
       `"${sub.customerName || ''}"`,
@@ -1649,11 +2096,11 @@ function exportToCSV() {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', `قائمة_اشتراكات_الزبائن_${new Date().toISOString().slice(0, 10)}.csv`);
+  link.setAttribute('download', `${t('csvFilenamePrefix')}_${new Date().toISOString().slice(0, 10)}.csv`);
   document.body.appendChild(link);
   link.click();
   link.remove();
-  showToast('تم تصدير ملف Excel / CSV بنجاح', 'success');
+  showToast(t('toastCsvSuccess'), 'success');
 }
 
 // ========================================================
@@ -1663,7 +2110,7 @@ function updateLiveClock() {
   const clockEl = document.getElementById('liveClock');
   if (clockEl) {
     const now = new Date();
-    clockEl.textContent = now.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    clockEl.textContent = now.toLocaleTimeString(getDateLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   }
 }
 

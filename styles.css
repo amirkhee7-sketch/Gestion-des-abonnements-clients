@@ -75,6 +75,11 @@ body {
   transform: translateY(-1px);
 }
 
+/* Flip directional arrows in LTR (English) */
+html[dir="ltr"] .dir-arrow {
+  transform: scaleX(-1);
+}
+
 /* Print Styles */
 @media print {
   header, 
